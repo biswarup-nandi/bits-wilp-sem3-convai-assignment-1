@@ -1,0 +1,101 @@
+"""Conversation state kept outside the LLM and saved to disk after every step, so a session survives a restart."""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+AWAITING = "AWAITING_CONFIRMATION"
+EXECUTING = "EXECUTING"
+FINAL_STATUSES = ("DONE", "FAILED", "UNAVAILABLE", "DECLINED", "SKIPPED")
+
+
+@dataclass
+class PendingAction:
+    """A change the resident has to confirm. The idempotency key is created when the resident says yes and is
+    saved before the first attempt, so a retry or a post-restart resume reuses it."""
+
+    action_id: str
+    tool: str
+    args: dict
+    summary: str
+    status: str = AWAITING
+    depends_on_previous: bool = False
+    idempotency_key: str | None = None
+    result: dict | None = None
+    created_turn: int = 0
+    context: dict = field(default_factory=dict)
+
+
+@dataclass
+class ConversationState:
+    session_id: str
+    resident_id: str
+    flat_id: str
+    session_start: str
+    turn: int = 0
+    history: list[dict] = field(default_factory=list)
+    frame: dict | None = None
+    pending: list[dict] = field(default_factory=list)
+    observations: list[dict] = field(default_factory=list)
+    breakers: dict = field(default_factory=dict)
+    tool_calls: dict = field(default_factory=dict)
+    consent_request: dict | None = None
+    action_seq: int = 0
+
+    def actions(self, *statuses: str) -> list[PendingAction]:
+        items = [PendingAction(**p) for p in self.pending]
+        return [a for a in items if not statuses or a.status in statuses]
+
+    def put_action(self, action: PendingAction) -> None:
+        for i, p in enumerate(self.pending):
+            if p["action_id"] == action.action_id:
+                self.pending[i] = asdict(action)
+                return
+        self.pending.append(asdict(action))
+
+    def new_action_id(self) -> str:
+        self.action_seq += 1
+        return f"A{self.action_seq}"
+
+    def last_messages(self, n: int) -> list[dict]:
+        return self.history[-n:] if n > 0 else []
+
+
+class StateStore:
+    """One JSON file per resident under runtime/state/. Written atomically (temp file + rename)."""
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True)
+
+    def path(self, resident_id: str) -> Path:
+        return self.directory / f"{resident_id}.json"
+
+    def load(self, resident_id: str, session_id: str) -> ConversationState | None:
+        path = self.path(resident_id)
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("session_id") != session_id:
+            return None
+        return ConversationState(**data)
+
+    def save(self, state: ConversationState) -> None:
+        path = self.path(state.resident_id)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(state), indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+
+    def scrub(self, resident_id: str, value: str, replacement: str = "[forgotten]") -> int:
+        """Remove a forgotten value from the saved state file (short-term memory)."""
+        path = self.path(resident_id)
+        if not path.exists() or not value:
+            return 0
+        text = path.read_text(encoding="utf-8")
+        count = text.lower().count(value.lower())
+        if count:
+            import re
+            path.write_text(re.sub(re.escape(value), replacement, text, flags=re.I), encoding="utf-8")
+        return count

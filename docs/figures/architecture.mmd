@@ -1,0 +1,62 @@
+---
+config:
+  layout: elk
+  elk:
+    mergeEdges: true
+    nodePlacementStrategy: NETWORK_SIMPLEX
+---
+%% ServiceMate architecture (Group 121, V14). Every box names the file and function that implements it.
+%% Render: npx -y @mermaid-js/mermaid-cli -i docs/figures/architecture.mmd -o docs/figures/architecture.png -b white -s 2
+flowchart TB
+    R(["Resident"])
+    CLI["<b>User interface</b><br/>servicemate/cli.py: main()<br/>scripts/run_case.py: run_case()"]
+
+    subgraph ORCH["Conversation manager (conversation_manager.py): one turn"]
+        direction TB
+        CM["ConversationManager.handle_turn()"]
+        NLU["<b>1 Understand</b><br/>nlu.py: Understander.understand()<br/>code checks: Understander._check()"]
+        RT["<b>2 Route</b><br/>router.py: route()"]
+        H["<b>Pattern handlers</b><br/>_do_no_agent_faq() _do_router_refusal()<br/>_do_rule_refusal() _do_slot_filling()<br/>_do_single_tool() _do_memory_op()<br/>_do_react_agent() _do_confirm_pending()"]
+        AG["<b>3 Plan / act / observe (ReAct)</b><br/>agent.py: ReActAgent.run(), _think()<br/>precheck(), record_observation()"]
+        RS["<b>4 Respond</b><br/>responder.py: Responder.compose()<br/>guards: Responder.check()"]
+        CM --> NLU --> RT -- "pattern" --> H
+        H -- "react_agent" --> AG --> RS
+        H -- "other patterns" --> RS
+    end
+
+    subgraph LLMBOX["LLM"]
+        direction TB
+        PR[/"prompts/: system_prompt.md, nlu_prompt.md,<br/>planner_prompt.md, responder_prompt.md"/]
+        CTX["context.py: ContextBuilder.build()<br/>prompt parts, tokens per part, budget"]
+        LLM["llm.py: HFLocalLLM.chat()<br/>Qwen3-4B-Instruct-2507, local CPU<br/>(or OpenAICompatLLM.chat())"]
+        PR -.-> CTX --> LLM
+    end
+
+    subgraph BACK["Back-end access: special challenge 4"]
+        direction TB
+        EX["reliability.py: ToolExecutor.call()<br/>FaultInjector.decide(): 20% faults<br/>retry after 0.3 s, 0.6 s; CircuitBreaker: 3 in a row"]
+        TL["tools.py: ToolRegistry.validate_args(), invoke()<br/>read: check_dues, check_availability, list_my_bookings,<br/>list_my_complaints, get_complaint_status, search_faq<br/>change (idempotent): book_amenity, cancel_booking, raise_complaint"]
+        EX -- "invoke()" --> TL
+    end
+
+    subgraph STORES["Stores outside the LLM (runtime/ and logs/)"]
+        direction LR
+        DB[("<b>Society database</b><br/>db.py: runtime/society.db<br/>bills, bookings, complaints,<br/>idempotency keys")]
+        ST[("<b>Conversation state</b><br/>state.py: StateStore.load(), save()<br/>runtime/state/&lt;resident&gt;.json<br/>history, open request, pending<br/>actions + keys, breaker state")]
+        MEM[("<b>Long-term memory</b><br/>memory.py: MemoryStore<br/>recall(), set_fact(), forget()<br/>runtime/memory.db: facts, episodes")]
+        LOG[("<b>Event log</b><br/>event_log.py: EventLog.write()<br/>Redactor masks names, emails<br/>logs/*.jsonl")]
+    end
+
+    SEED[/"test-data/data/: seed_db.json,<br/>business_rules.json, faq.json"/]
+
+    R <-- "message / reply" --> CLI
+    CLI <-- "handle_turn(text) / reply" --> CM
+    ORCH -- "chat(): understand, think, respond" --> CTX
+    AG -- "read tool calls" --> EX
+    H -- "confirmed changes with saved key;<br/>direct read calls" --> EX
+    TL -- "SQL" --> DB
+    SEED -. "create_database()" .-> DB
+    CM <-- "saved after every step" --> ST
+    CM <-- "facts and episodes" --> MEM
+    ORCH -. "every step" .-> LOG
+    EX -. "every attempt" .-> LOG
