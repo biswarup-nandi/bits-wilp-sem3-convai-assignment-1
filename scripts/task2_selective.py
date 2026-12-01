@@ -162,7 +162,7 @@ def frozen_section() -> tuple[list[str], dict]:
                  for i in turns if i in live and live[i]["subset"] in HARDER and not live[i]["checked_s"]["turn_correct"]]
         out += [f"The rule sends {len(flagged)} of the {len(turns)} turns to the step-by-step prompt, "
                 f"{len(set(flagged) & set(harder))} of the {len(harder)} harder turns (missing details or more than "
-                f"one request). The final run and the simulation give the same verdict on {same} of {len(turns)} "
+                f"one request). The final run and the offline replay give the same verdict on {same} of {len(turns)} "
                 f"turns.", "",
                 table(["Comparison", "Turns", "n", "Only the final step right", "Only the other right",
                        "Exact McNemar p"], pairs), "",
