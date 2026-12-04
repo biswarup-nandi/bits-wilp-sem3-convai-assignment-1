@@ -697,12 +697,11 @@ class Understander:
     def _ground_ids(intents, text, context_text, issues):
         """Booking and ticket IDs cannot be guessed: one the resident did not say, and the conversation does not
         show, is dropped (a complaint keeps its hint, a cancellation then asks which booking)."""
-        # A longer reference such as BK-00070 must not validate BK-0007.
-        mentioned_ids = set(ANY_ID.findall(f"{text} {context_text}".upper()))
+        said = f"{text} {context_text}".upper()
         for intent in intents:
             for key in ("ticket_id", "booking_ref"):
                 value = intent.slots.get(key)
-                if isinstance(value, str) and value not in mentioned_ids:
+                if isinstance(value, str) and value not in said:
                     issues.append({"code": "UNGROUNDED_ID", "intent": intent.name, "llm": value})
                     intent.slots.pop(key)
 

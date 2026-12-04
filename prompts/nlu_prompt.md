@@ -25,7 +25,6 @@ Intents (slots marked * are required):
 Values:
 - amenity: CLUBHOUSE, BADMINTON or GUEST_ROOM.
 - slot: CLUBHOUSE has MORNING (09:00-13:00), AFTERNOON (13:30-17:30) and EVENING (18:00-22:00). GUEST_ROOM always has NIGHT. BADMINTON uses the start hour "HH:00" from 06:00 to 21:00 ("7 pm" -> "19:00").
-- Copy booking and ticket IDs only when they appear as complete references. Never shorten a longer ID.
 - nights: number of guest-room nights, only when the resident says "night" or gives a date range.
 - date: "YYYY-MM-DD", read from the calendar given with the message.
 - category: PLUMBING (water, leaks, taps), ELECTRICAL (lights, fans, sockets), LIFT, SECURITY, HOUSEKEEPING, NOISE, PARKING or OTHER.

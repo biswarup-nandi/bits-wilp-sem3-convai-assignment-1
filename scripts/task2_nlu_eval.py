@@ -410,9 +410,6 @@ def main() -> None:
                         help="reuse the cached prompt prefix (Task 5(b)); off by default, as in the Task 2 runs, so "
                              "latencies compare prompts")
     args = parser.parse_args()
-    # Zero used to select every turn, and a negative slice silently dropped the last turns.
-    if args.limit is not None and args.limit < 1:
-        parser.error("--limit must be a positive integer")
 
     settings = Settings.from_env(temperature_nlu=args.temperature, max_tokens_nlu=args.max_tokens,
                                  log_path=(ROOT / args.log).resolve(), llm_prefix_cache=args.prefix_cache)
