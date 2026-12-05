@@ -15,11 +15,14 @@ from servicemate.context import ContextBuilder, load_prompts  # noqa: E402
 from servicemate.conversation_manager import ConversationManager, make_log  # noqa: E402
 from servicemate.dates import FrozenClock, find_dates, find_times  # noqa: E402
 from servicemate.db import connect, create_database  # noqa: E402
+from servicemate.evaluation import score_turn  # noqa: E402
 from servicemate.event_log import EventLog, Redactor  # noqa: E402
 from servicemate.llm import ScriptedLLM  # noqa: E402
-from servicemate.nlu import Intent, extract_json  # noqa: E402
+from servicemate.nlu import Intent, NLUResult, Understander, extract_json  # noqa: E402
 from servicemate.reliability import CircuitBreaker, FaultInjector, SimulatedCrash, ToolExecutor  # noqa: E402
 from servicemate.responder import Responder  # noqa: E402
+from servicemate.router import route  # noqa: E402
+from servicemate.state import AWAITING, ConversationState, PendingAction  # noqa: E402
 from servicemate.tools import ToolContext, ToolError, ToolRegistry  # noqa: E402
 
 TUE = date(2026, 12, 1)
@@ -32,6 +35,8 @@ TUE = date(2026, 12, 1)
     ("Is it free this Saturday evening? It's for my daughter's 7th birthday party.", ["2026-12-05"]),
     ("the guest room from the 18th to the 20th of December", ["2026-12-18", "2026-12-20"]),
     ("Book the badminton court for tomorrow at 6 am", ["2026-12-02"]),
+    ("Sorry, I couldn't book the clubhouse hall on Sat 12 Dec 2026, EVENING 18:00-22:00. Please contact the society "
+     "office (Mon-Sat 10:00-18:00).", ["2026-12-12"]),
 ])
 def test_find_dates(text, expected):
     assert [d.isoformat() for d in find_dates(text, TUE)] == expected
@@ -164,10 +169,12 @@ def test_multi_step_booking_needs_confirmation_and_survives_restart(tmp_path):
                                                                           "slot": "AFTERNOON"}}},
                        {"thought": "Free and dues clear.", "propose": [{"tool": "book_amenity", "args": {
                            "amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "AFTERNOON"}}]},
-                       "Your dues are clear and the afternoon slot is free. I have booked it."])
+                       "Your dues are clear and the afternoon slot is free. I have booked it.",
+                       "Your dues are clear and the afternoon slot is free."])
     manager = _manager(tmp_path, llm)
     first = manager.handle_turn("Can I book the clubhouse this Saturday afternoon for a get-together?")
     assert first.pattern == "react_agent"
+    assert first.reply.startswith("Your dues are clear and the afternoon slot is free. Shall I book")
     assert "Shall I book the clubhouse hall on Sat 5 Dec 2026, AFTERNOON 13:30-17:30" in first.reply
     assert "I have booked it" not in first.reply
     assert manager.conn.execute("SELECT COUNT(*) FROM bookings WHERE date = '2026-12-05'").fetchone()[0] == 0
@@ -186,6 +193,8 @@ def test_multi_step_booking_needs_confirmation_and_survives_restart(tmp_path):
     events = [json.loads(line) for line in (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     corrected = [i for e in events if e["event"] == "nlu_result" for i in e["issues"] if i["code"] == "DATE_CORRECTED"]
     assert corrected and corrected[0]["code_value"] == "2026-12-05"
+    repairs = [e for e in events if e["event"] == "reply_repair"]
+    assert [(r["problems_before"], r["fixed"]) for r in repairs] == [(["UNVERIFIED_SUCCESS_CLAIM"], True)]
     restarted.close()
 
 
@@ -241,3 +250,195 @@ def test_agent_may_not_propose_a_slot_the_resident_did_not_ask_for():
                      [availability], asked)
     assert [p["code"] for p in other_slot] == ["NOT_REQUESTED"]
     assert "SLOT_TAKEN" in [p["code"] for p in taken]
+
+
+def _understander():
+    settings = Settings()
+    rules = json.loads((settings.data_dir / "business_rules.json").read_text(encoding="utf-8"))
+    faq = json.loads((settings.data_dir / "faq.json").read_text(encoding="utf-8"))["entries"]
+    llm = ScriptedLLM([])
+    return Understander(llm, {"nlu_prompt": ""}, settings, NullLog(), ContextBuilder(llm, 6000, 400), rules, faq)
+
+
+def _state(text, pending=None, consent=None):
+    state = ConversationState("R005@2026-12-01T10:00", "R005", "A-304", "2026-12-01T10:00", turn=1,
+                              history=[{"turn": 1, "role": "user", "text": text}], consent_request=consent)
+    for action in pending or []:
+        state.put_action(action)
+    return state
+
+
+def test_nlu_checks_repair_slips_seen_in_real_outputs():
+    text = "Book the clubhouse this Saturday evening. Also what's the status of my lift complaint?"
+    booking = {"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "EVENING",
+                                                 "nights": 1, "purpose": "none"}, "missing": []}
+    data = {"intents": [booking, dict(booking),
+                        {"name": "complaint_status", "slots": {"ticket_id": "LIFT-2-TOWER-B"}, "missing": []}],
+            "confirmation": "yes", "out_of_scope": False}
+    result = _understander()._check(data, text, _state(text), datetime(2026, 12, 1, 10), {})
+    codes = [i["code"] for i in result.issues]
+    assert result.names() == ["book_amenity", "complaint_status"]
+    assert result.intents[0].slots == {"amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "EVENING"}
+    assert result.intents[1].slots == {"hint": "lift-2-tower-b"} and result.confirmation is None
+    for code in ("PLACEHOLDER_VALUE", "NIGHTS_NOT_APPLICABLE", "DUPLICATE_INTENT", "BAD_TICKET_ID",
+                 "STRAY_CONFIRMATION"):
+        assert code in codes
+
+
+@pytest.mark.parametrize("key, value, expected", [("preferred_slot", "Evenings", "EVENING"),
+                                                  ("preferred_badminton_time", "7 am", "07:00"),
+                                                  ("preferred_badminton_time", "11 pm", None),
+                                                  ("alt_contact_email", "my work mail", None)])
+def test_preference_values_are_normalised_or_rejected(key, value, expected):
+    text = f"Please remember {value} for me."
+    data = {"intents": [{"name": "set_preference", "slots": {"key": key, "value": value}, "missing": []}],
+            "confirmation": None, "out_of_scope": False}
+    result = _understander()._check(data, text, _state(text), datetime(2026, 12, 1, 10), {})
+    assert result.intents[0].slots.get("value") == expected
+    assert ("value" in result.intents[0].missing) == (expected is None)
+
+
+def test_a_preference_the_resident_did_not_state_is_not_saved():
+    text = "Okay, we'll be about 40 guests."
+    data = {"intents": [{"name": "set_preference", "slots": {"key": "preferred_slot", "value": "EVENING"}}],
+            "confirmation": None, "out_of_scope": False}
+    result = _understander()._check(data, text, _state(text), datetime(2026, 12, 1, 10), {})
+    assert result.intents == [] and [i["code"] for i in result.issues] == ["UNGROUNDED_PREFERENCE"]
+
+
+def test_yes_that_repeats_the_pending_change_is_only_a_confirmation():
+    args = {"amenity": "CLUBHOUSE", "date": "2026-12-12", "slot": "EVENING"}
+    pending = PendingAction("A1", "book_amenity", args, "book the clubhouse hall")
+    data = {"intents": [{"name": "book_amenity", "slots": args, "missing": []}], "confirmation": "yes",
+            "out_of_scope": False}
+    result = _understander()._check(data, "Yes, book it.", _state("Yes, book it.", [pending]),
+                                    datetime(2026, 12, 1, 10), {})
+    assert result.intents == [] and result.confirmation == "yes"
+    assert [i["code"] for i in result.issues] == ["CONFIRMATION_ECHO"]
+
+
+@pytest.mark.parametrize("text, intent, expected_slots, code", [
+    ("Can you book something for my son's party next week?",
+     {"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "purpose": "son's party"}}, {"purpose": "son's party"},
+     "UNGROUNDED_AMENITY"),
+    ("I need to raise a complaint.", {"name": "raise_complaint", "slots": {"category": "OTHER"}}, {},
+     "UNGROUNDED_CATEGORY"),
+    ("Raise a plumbing complaint.", {"name": "raise_complaint", "slots": {"category": "PLUMBING"}},
+     {"category": "PLUMBING"}, None),
+    ("Book the clubhouse for Friday night.",
+     {"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "date": "2026-12-04", "slot": "EVENING"}},
+     {"amenity": "CLUBHOUSE", "date": "2026-12-04"}, "INVALID_SLOT_FOR_AMENITY"),
+    ("What's happening with my water pressure complaint?",
+     {"name": "complaint_status", "slots": {"ticket_id": "C-0012", "hint": "water pressure"}},
+     {"hint": "water pressure"}, "UNGROUNDED_ID"),
+    ("Cancel my clubhouse booking on the 2nd.",
+     {"name": "cancel_booking", "slots": {"booking_ref": "CLUBHOUSE-2026-12-02"}},
+     {"booking_ref": {"amenity": "CLUBHOUSE", "date": "2026-12-02"}}, "BOOKING_REF_REPAIRED"),
+    ("Please book the guest room from the 18th to the 20th of December.",
+     {"name": "book_amenity", "slots": {"amenity": "GUEST_ROOM", "date": "2026-12-18", "nights": 3}},
+     {"amenity": "GUEST_ROOM", "date": "2026-12-18", "slot": "NIGHT", "nights": 2}, "NIGHTS_CORRECTED"),
+])
+def test_values_the_resident_did_not_say_are_not_kept(text, intent, expected_slots, code):
+    data = {"intents": [{**intent, "missing": []}], "confirmation": None, "out_of_scope": False}
+    result = _understander()._check(data, text, _state(text), datetime(2026, 12, 1, 10), {})
+    assert result.intents[0].slots == expected_slots
+    assert (code in [i["code"] for i in result.issues]) if code else not result.issues
+
+
+def test_a_wrong_date_in_a_retry_is_replaced_by_the_date_under_discussion():
+    text = "Can you try once more?"
+    state = _state(text)
+    state.history = [{"turn": 2, "role": "assistant", "text": "Sorry, I couldn't book the clubhouse hall on Sat 12 Dec "
+                                                             "2026, EVENING 18:00-22:00: nothing was booked."},
+                     {"turn": 3, "role": "user", "text": text}]
+    data = {"intents": [{"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "date": "2026-12-06",
+                                                           "slot": "EVENING"}}],
+            "confirmation": None, "out_of_scope": False}
+    result = _understander()._check(data, text, state, datetime(2026, 12, 1, 10), {})
+    assert result.intents[0].slots["date"] == "2026-12-12"
+    assert [i["code"] for i in result.issues] == ["UNGROUNDED_DATE", "DATE_FROM_CONTEXT"]
+
+
+def test_copies_left_after_removing_guessed_values_are_merged():
+    text = "Can I book the clubhouse this Saturday afternoon for a get-together?"
+    copies = [{"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "date": "2026-12-04", "slot": slot}}
+              for slot in ("AFTERNOON", "MORNING", "EVENING")]
+    data = {"intents": copies, "confirmation": None, "out_of_scope": False}
+    result = _understander()._check(data, text, _state(text), datetime(2026, 12, 1, 10), {})
+    assert [(i.name, i.slots) for i in result.intents] == [
+        ("book_amenity", {"amenity": "CLUBHOUSE", "slot": "AFTERNOON", "date": "2026-12-05"})]
+
+
+def test_bare_yes_carries_no_new_request():
+    args = {"amenity": "BADMINTON", "date": "2026-12-02", "slot": "19:00"}
+    pending = PendingAction("A1", "book_amenity", args, "book the badminton court on Wed 2 Dec 2026, 19:00-20:00")
+    data = {"intents": [{"name": "book_amenity", "slots": args}, {"name": "book_amenity", "slots": {**args,
+                                                                                                    "slot": "20:00"}}],
+            "confirmation": "yes", "out_of_scope": False}
+    result = _understander()._check(data, "Yes.", _state("Yes.", [pending]), datetime(2026, 12, 1, 10), {})
+    assert result.intents == [] and result.confirmation == "yes"
+    assert [i["code"] for i in result.issues] == ["CONFIRMATION_ECHO", "CONFIRMATION_ONLY"]
+
+
+@pytest.mark.parametrize("reply, problem", [
+    ("I've marked your October bill as paid.", "PAYMENT_CLAIM"),
+    ("A fee of ₹1,500 has been added to your next maintenance bill.", "FEE_ALREADY_CHARGED"),
+    ("You can also manage it from the resident portal.", "UNKNOWN_CHANNEL"),
+    ("The flat B-202 has the slot that evening.", "UNVERIFIED_FLAT"),
+    ("- Clubhouse: free\n- Guest room: free", "FORMAT"),
+    ("The ₹1,500 fee will be added to your next maintenance bill.", None),
+    ("I can't waive fees, and nothing has been charged.", None),
+])
+def test_reply_guards_check_society_rules(reply, problem):
+    found = [p.split(" ")[0] for p in Responder.check(reply, '{"flat_id": "A-304"}', set(), True, "")]
+    assert found == ([problem] if problem else [])
+
+
+def test_retry_while_the_breaker_is_open_gets_the_code_reply_not_the_agent():
+    args = {"amenity": "CLUBHOUSE", "date": "2026-12-12", "slot": "EVENING"}
+    failed = PendingAction("A1", "book_amenity", args, "book the clubhouse hall", status="UNAVAILABLE")
+    state = _state("Can you try once more?", [failed])
+    state.breakers = {"failures": {"book_amenity": 3}, "open": ["book_amenity"]}
+    nlu = NLUResult([Intent("book_amenity", dict(args))], None, False)
+    assert route(nlu, state).pattern == "small_talk"
+    state.breakers = {"failures": {}, "open": []}
+    assert route(nlu, state).pattern == "react_agent"
+
+
+def test_complaint_is_not_proposed_when_the_duplicate_check_was_rejected():
+    asked = [Intent("raise_complaint", {"category": "LIFT", "description": "Lift 2 stops"})]
+    rejected = {"tool": "list_my_complaints", "args": {"category": "LIFT"}, "status": "ERROR", "error": "VALIDATION"}
+    problems = precheck("raise_complaint", {"category": "LIFT", "description": "Lift 2 stops"}, [rejected], asked)
+    assert [p["code"] for p in problems] == ["PRECONDITION"]
+
+
+@pytest.mark.parametrize("ref, booking_id, ok", [(None, "BK-0001", False),
+                                                 ({"amenity": "GUEST_ROOM"}, "BK-0002", True),
+                                                 ({"amenity": "GUEST_ROOM"}, "BK-0001", False),
+                                                 ("BK-0001", "BK-0001", True)])
+def test_cancellation_must_be_the_booking_the_resident_named(ref, booking_id, ok):
+    listing = {"tool": "list_my_bookings", "args": {}, "status": "OK", "result": {"bookings": [
+        {"booking_id": "BK-0001", "amenity": "CLUBHOUSE", "date": "2026-12-02", "slot": "EVENING",
+         "status": "CONFIRMED", "cancellable": True},
+        {"booking_id": "BK-0002", "amenity": "GUEST_ROOM", "date": "2026-12-12", "slot": "NIGHT",
+         "status": "CONFIRMED", "cancellable": True}]}}
+    asked = [Intent("cancel_booking", {"booking_ref": ref} if ref else {})]
+    problems = precheck("cancel_booking", {"booking_id": booking_id}, [listing], asked)
+    assert [p["code"] for p in problems] == ([] if ok else ["NOT_REQUESTED"])
+
+
+def test_scorer_resolves_booking_references_and_counts_guessed_details():
+    bookings = [{"booking_id": "BK-0001", "amenity": "CLUBHOUSE", "date": "2026-12-02", "slot": "EVENING"},
+                {"booking_id": "BK-0002", "amenity": "GUEST_ROOM", "date": "2026-12-12", "slot": "NIGHT"}]
+    gold = {"intents": [{"name": "cancel_booking", "slots": {"booking_ref": "BK-0002"}, "missing": []}],
+            "confirmation": None, "out_of_scope": False}
+    pred = {"intents": [{"name": "cancel_booking", "slots": {"booking_ref": {"amenity": "GUEST_ROOM"}},
+                         "missing": []}], "confirmation": None, "out_of_scope": False}
+    assert score_turn(gold, pred, bookings)["turn_correct"]
+    gold = {"intents": [{"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE"}, "missing": ["date", "slot"]}],
+            "confirmation": None, "out_of_scope": False}
+    pred = {"intents": [{"name": "book_amenity", "slots": {"amenity": "clubhouse", "slot": "EVENING"},
+                         "missing": ["date"]}], "confirmation": None, "out_of_scope": False}
+    score = score_turn(gold, pred)
+    assert (score["slot_tp"], score["slot_pred"], score["guessed"], score["miss_tp"]) == (1, 2, 1, 1)
+    assert not score["turn_correct"]

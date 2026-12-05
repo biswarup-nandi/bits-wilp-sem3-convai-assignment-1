@@ -127,6 +127,24 @@ def requested(tool: str, args: dict, intents: list) -> bool:
     return False
 
 
+def matches_reference(booking: dict, intents: list, bookings: list[dict]) -> bool:
+    """A cancellation must be the booking the resident named (by ID, or by amenity and date). Without a reference it
+    is only unambiguous when the resident has exactly one upcoming booking."""
+    refs = [i.slots.get("booking_ref") for i in intents if i.name in ("cancel_booking", "reschedule_booking")]
+    named = [r for r in refs if r]
+    if not named:
+        upcoming = [b for b in bookings if "cancellable" in b and b.get("status") != "CANCELLED"]
+        return len(upcoming) <= 1
+    for ref in named:
+        if isinstance(ref, str) and ref.strip().upper() == booking["booking_id"]:
+            return True
+        if isinstance(ref, dict):
+            given = {k: v for k, v in ref.items() if k in ("amenity", "date", "slot") and v}
+            if given and all(str(booking.get(k, "")).upper() == str(v).upper() for k, v in given.items()):
+                return True
+    return False
+
+
 def precheck(tool: str, args: dict, results: list[dict], intents: list,
              unavailable: set[str] = frozenset()) -> list[dict]:
     """Why a proposed change must not be put to the resident (empty list = OK to ask for confirmation).
@@ -179,10 +197,15 @@ def precheck(tool: str, args: dict, results: list[dict], intents: list,
             problems.append(problem("BOOKINGS_UNKNOWN", "the booking list could not be loaded, so nothing can be "
                                                         "cancelled now"))
         else:
-            booking = next((b for b in listing["result"]["bookings"] if b["booking_id"] == args["booking_id"]), None)
+            bookings = listing["result"]["bookings"]
+            booking = next((b for b in bookings if b["booking_id"] == args["booking_id"]), None)
             if booking is None:
                 problems.append(problem("NOT_FOUND", f"{args['booking_id']} is not one of this resident's upcoming "
                                                      f"bookings"))
+            elif not matches_reference(booking, intents, bookings):
+                problems.append(problem("NOT_REQUESTED", f"the resident did not ask to cancel {args['booking_id']}; "
+                                                         f"do not choose for them - finish with final answer that "
+                                                         f"lists their bookings and asks which one"))
             elif booking.get("cancellable") is False:
                 problems.append(problem("CUTOFF", f"{args['booking_id']} cannot be cancelled: "
                                                   f"{booking.get('cancel_note')}"))
@@ -190,6 +213,11 @@ def precheck(tool: str, args: dict, results: list[dict], intents: list,
         listing = latest(results, "list_my_complaints")
         if listing is None:
             problems.append(problem("PRECONDITION", "call list_my_complaints first (duplicate check)"))
+        elif listing["status"] == "ERROR":
+            # A rejected call (for example an unknown argument) is not a duplicate check. Only an unavailable
+            # service lets the complaint go ahead unchecked, so a real problem is never left unreported.
+            problems.append(problem("PRECONDITION", "the duplicate check failed; call list_my_complaints again "
+                                                    "with only the 'status' argument"))
         elif listing["status"] == "OK":
             same = [c for c in listing["result"]["complaints"]
                     if c["category"] == args["category"] and c["status"] in ("OPEN", "IN_PROGRESS")]

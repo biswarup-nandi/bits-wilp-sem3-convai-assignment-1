@@ -10,9 +10,14 @@ ServiceMate is a chat assistant for the helpdesk of a housing society. Everythin
 | Path | What it holds |
 |---|---|
 | `servicemate/` | The assistant, one module per architecture component (see [Task 1 design](docs/task1_design.md)) |
-| `prompts/` | System prompt and the prompts for the understand, plan and respond steps |
+| `prompts/` | System prompt and the prompts for the understand, plan and respond steps (the ones the system uses) |
+| `prompts/v1/` | The Task 1 versions of the four prompts, kept for the Task 2 comparisons |
+| `prompts/variants/` | The understand-step prompts compared in Task 2(b): zero-shot, few-shot, few-shot + step-by-step |
 | `scripts/run_case.py` | Runs test cases from the frozen test set and logs every step |
 | `scripts/lifecycle_report.py` | Builds the lifecycle and pattern tables from a log |
+| `scripts/task2_nlu_eval.py` | Task 2: runs the understand step on all 146 labelled turns and scores it |
+| `scripts/task2_replay.py` | Task 2: replays logged planner and responder calls with another system prompt or other settings |
+| `scripts/task2_report.py` | Task 2: builds every Task 2 table from the logs |
 | `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow |
 | `test-data/` | Test plan, seed database, business rules, FAQ, fault profiles, test cases and their validator |
 | `docs/` | Report sections and figures |
@@ -53,5 +58,27 @@ npx -y @mermaid-js/mermaid-cli -i docs/figures/architecture.mmd -o docs/figures/
 ```
 
 `logs/dev_*.jsonl` files are ignored by git. The reported Task 1 evidence is `logs/task1_runs.jsonl`; the exact commands that produced it and its tables are in the Reproduce section of the [Task 1 design](docs/task1_design.md#reproduce). Do not append trial runs to it.
+
+## Task 2 experiments
+
+The prompts in `prompts/` are the ones Task 2 chose: system prompt v2 and the v2 few-shot understand prompt. The [Task 2 write-up](docs/task2_prompting.md) explains the design and results; every table comes from [`docs/task2_evidence.md`](docs/task2_evidence.md), which `scripts/task2_report.py` builds from these logs:
+
+| Log | What produced it |
+|---|---|
+| `logs/task2_nlu_<approach>.jsonl` | `task2_nlu_eval.py`: the understand step on the 146 labelled turns, one file per prompting approach (the step-by-step prompt on the 42 harder turns only), plus `task2_nlu_temperature.jsonl` for sampling |
+| `logs/task2_collect_runs.jsonl` | `run_case.py` on 22 more cases with the Task 1 prompts (`prompts/v1`): the planner and responder calls that are replayed |
+| `logs/task2_replay.jsonl` | `task2_replay.py`: those calls replayed with the system prompt v1 or v2 and with other temperatures |
+
+```bash
+# 2(b): one run per prompting approach (about 1 h each on the CPU used here)
+python scripts/task2_nlu_eval.py --prompt prompts/variants/nlu_few_shot.md --tag few_shot --log logs/task2_nlu_few_shot.jsonl
+python scripts/task2_nlu_eval.py --list    # every labelled turn with the dialogue state it is given, no LLM
+# 2(a): replay the logged planner and responder calls with the new system prompt
+python scripts/task2_replay.py --system prompts/system_prompt.md --tag sys_v2
+# all Task 2 tables
+python scripts/task2_report.py --out docs/task2_evidence.md
+```
+
+The complete list of commands, with the settings of each run, is in the Reproduce section of the [Task 2 write-up](docs/task2_prompting.md#reproduce). The scripts skip turns that are already in their log, so an interrupted run can be restarted with the same command.
 
 Residents R001 to R006 and their test roles are listed in the [test plan](test-data/docs/test_plan.md).

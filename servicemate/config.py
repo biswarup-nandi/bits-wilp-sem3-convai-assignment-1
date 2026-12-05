@@ -44,6 +44,7 @@ class Settings:
     max_tokens_nlu: int = 220
     max_tokens_plan: int = 200
     max_tokens_respond: int = 160
+    respond_repair_attempts: int = 1
 
     max_agent_steps: int = 6
     history_window_messages: int = 6

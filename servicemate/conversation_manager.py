@@ -32,7 +32,7 @@ from .memory import FACT_LABELS, MemoryStore
 from .nlu import Understander
 from .reliability import CircuitBreaker, FaultInjector, ToolExecutor
 from .responder import ID_PATTERN, Responder
-from .router import SLOT_FILLING_INTENTS, route
+from .router import SLOT_FILLING_INTENTS, restates, route
 from .state import AWAITING, EXECUTING, ConversationState, PendingAction, StateStore
 from .tools import ToolContext, ToolRegistry
 
@@ -587,7 +587,8 @@ class ConversationManager:
             return self.responder.template("clarify", "Sorry, I didn't quite get that. Could you say it another way?",
                                            component)
         failed = self.state.actions("UNAVAILABLE")
-        if failed and RETRY_REQUEST.search(text) and self.breaker.is_open(failed[-1].tool):
+        retry = failed and (RETRY_REQUEST.search(text) or any(restates(i, failed[-1]) for i in nlu.intents))
+        if retry and self.breaker.is_open(failed[-1].tool):
             action = failed[-1]
             system, outcome = SYSTEM_NAMES.get(action.tool, ("system", "changed"))
             self.log.write("plan", stage="plan", component=component, tool=action.tool,

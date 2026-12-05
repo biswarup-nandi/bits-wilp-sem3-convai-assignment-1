@@ -60,6 +60,10 @@ def route(nlu: NLUResult, state) -> RouteDecision:
         return RouteDecision("confirm_pending", f"answer '{nlu.confirmation}' to {len(awaiting)} pending change(s)")
     if not nlu.parse_ok:
         return RouteDecision("small_talk", "the message could not be understood; ask the resident to rephrase")
+    failed = state.actions("UNAVAILABLE")
+    open_tools = set((state.breakers or {}).get("open", []))
+    if tasks and failed and all(any(restates(i, a) and a.tool in open_tools for a in failed) for i in tasks):
+        return RouteDecision("small_talk", "asks to retry a change whose back-end stopped responding this session")
     if nlu.out_of_scope and not tasks:
         return RouteDecision("router_refusal", "out of scope for the society helpdesk")
     if names and names <= {"policy_exception"}:

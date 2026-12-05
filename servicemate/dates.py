@@ -25,11 +25,14 @@ _MON = "|".join(sorted(MONTHS, key=len, reverse=True))
 
 _PATTERNS = [
     ("iso", re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")),
+    # ServiceMate's own format, "Sat 12 Dec 2026": one date, not a weekday plus a date.
+    ("weekday_full", re.compile(rf"\b(?:{_WD})\.?,?\s+(\d{{1,2}})\s+({_MON})\.?,?\s+(\d{{4}})\b", re.I)),
     ("day_month", re.compile(rf"\b{_ORD_OPT}\s+(?:of\s+)?({_MON})\b\.?(?:,?\s+(\d{{4}}))?", re.I)),
     ("month_day", re.compile(rf"\b({_MON})\.?\s+{_ORD_OPT}\b(?:,?\s+(\d{{4}}))?", re.I)),
     ("weekday_day", re.compile(rf"\b(?:(?:this|next|coming)\s+)?({_WD})\s+(?:the\s+)?{_ORD}", re.I)),
     ("relative", re.compile(r"\b(day after tomorrow|tomorrow|today|tonight)\b", re.I)),
-    ("weekday", re.compile(rf"\b(?:(this|next|coming)\s+)?({_WD})\b", re.I)),
+    # A weekday inside a range such as "Mon-Sat 10:00-18:00" (office hours) is not a date.
+    ("weekday", re.compile(rf"\b(?:(this|next|coming)\s+)?(?<![-–])({_WD})\b(?![-–])", re.I)),
     ("the_day", re.compile(rf"\b(?:on\s+)?the\s+{_ORD}", re.I)),
     ("ordinal", re.compile(rf"\b{_ORD}\b", re.I)),
 ]
@@ -73,6 +76,8 @@ def _resolve(kind: str, m: re.Match, today: date) -> date | None:
     try:
         if kind == "iso":
             return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        if kind == "weekday_full":
+            return date(int(m.group(3)), MONTHS[m.group(2).lower()], int(m.group(1)))
         if kind in ("day_month", "month_day"):
             if kind == "day_month":
                 day, mon, year = m.group(1), m.group(2), m.group(3)

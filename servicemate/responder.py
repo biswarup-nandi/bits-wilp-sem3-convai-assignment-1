@@ -1,12 +1,18 @@
 """Respond step: the LLM writes the reply from verified facts only; code guards check it before it is sent.
 
-Guards (in code, after the LLM):
+Guards (in code, after the LLM), for format and for the society's rules:
   * no success claim ("booked", "has been cancelled", ...) unless a change finished as DONE in this turn;
   * no claim to have tried or checked again when no tool ran in this turn;
-  * every booking or ticket ID in the reply must appear in the facts (no invented IDs);
+  * every booking or ticket ID, and every flat, in the reply must appear in the facts or the resident's message
+    (no invented IDs, no other residents' flats - rule R5);
+  * no claim that a payment was taken, a bill marked paid or a fee waived (rule R9), and no claim that a booking fee
+    has already been charged (fees go on the next maintenance bill);
+  * no contact channel that does not exist (app, portal, website, ...);
+  * plain text: no JSON, lists or markdown;
   * for confirmations, the exact action text is appended by code, so the resident always confirms the real action;
     the LLM's own questions are dropped, and when nothing is pending the reply may not ask the resident to confirm.
-If a guard fails, a deterministic template built from the same facts is sent instead and the failure is logged.
+Recovery: if a guard fails, the LLM is asked once more, told exactly which problems to fix; if the new reply still
+fails, a deterministic template built from the same facts is sent instead. Every step is logged.
 """
 from __future__ import annotations
 
@@ -17,6 +23,7 @@ from dataclasses import dataclass
 from .context import Part
 
 ID_PATTERN = re.compile(r"\b(?:BK|C)-\d{4}\b")
+FLAT_PATTERN = re.compile(r"\b[A-Z]-\d{3}\b")
 CONFIRM_REQUEST = re.compile(r"\b(?:say|reply|type|answer)\s+[\"“']?yes\b|\bto confirm\b|\bconfirm (?:the|this|your) "
                              r"booking\b|\bwould you like (?:me )?to confirm\b|\bproceed with (?:the |this )?booking\b|"
                              r"\bgo ahead (?:and|with)\b|\bshall i (?:book|cancel|raise)\b|"
@@ -32,6 +39,30 @@ SUCCESS_CLAIM = re.compile(
     re.I)
 ACTION_CLAIM = re.compile(r"\b(?:i|we)(?:'ve| have)?\s+(?:just\s+)?(?:tried|retried|checked|looked)\s+(?:again|once more|"
                           r"one more time)\b", re.I)
+FEE_CHARGED = re.compile(r"\b(?:has|have)\s+(?:already\s+)?been\s+(?:added|charged|debited|billed|deducted)\b|"
+                         r"\b(?:charged|debited|deducted)\s+(?:to|from)\s+your\b", re.I)
+FEE_WORDS = re.compile(r"\bfee\b|₹|\bcharge|\bbill\b", re.I)
+PAYMENT_CLAIM = re.compile(r"\bmarked\b[^.]{0,40}?\bas\s+paid\b|\bpayment\s+(?:has\s+been\s+|was\s+)(?:received|"
+                           r"processed|accepted|taken)\b|\bwaived\b|\bi(?:'ve| have)\s+(?:cleared|paid|settled)\b",
+                           re.I)
+NEGATION = re.compile(r"\b(?:not|never|cannot|can't|won't|unable|no)\b|n't\b", re.I)
+UNKNOWN_CHANNEL = re.compile(r"\b(?:app|apps|portal|website|web\s?site|online|whatsapp|helpline|hotline|sms|"
+                             r"toll[- ]free|call us|email us)\b", re.I)
+MARKUP = re.compile(r"^\s*[{\[]|```|\*\*|^\s*(?:[-*•]|#{1,6})\s", re.M)
+PROBLEM_HELP = {
+    "UNVERIFIED_ID": "it mentions booking or ticket IDs that are not in the facts; use only IDs from the facts",
+    "UNVERIFIED_SUCCESS_CLAIM": "it says something was booked, cancelled or raised, but nothing was done in this "
+                                "turn; say only what the facts show",
+    "UNVERIFIED_ACTION_CLAIM": "it says you tried or checked again, but no tool was called in this turn",
+    "UNVERIFIED_FLAT": "it mentions a flat that is not in the facts; never mention other residents' flats",
+    "PAYMENT_CLAIM": "it says a payment was taken, a bill was marked paid or a fee was waived; ServiceMate never "
+                     "does that",
+    "FEE_ALREADY_CHARGED": "it says a fee has already been added or charged; a booking fee will be added to the "
+                           "next maintenance bill",
+    "UNKNOWN_CHANNEL": "it mentions a way to contact the society that does not exist; the only ones are this chat, "
+                       "the society office (Mon-Sat 10:00-18:00) and intercom 100 for emergencies",
+    "FORMAT": "it uses JSON, a list or markdown; write plain sentences",
+}
 
 KIND_GUIDANCE = {
     "answer": "Answer the resident's message from the facts. 'findings' are verified conclusions: base the reply on "
@@ -49,8 +80,16 @@ KIND_GUIDANCE = {
 @dataclass
 class Reply:
     text: str
-    source: str  # llm | template | fallback
+    source: str  # llm | llm_repaired | template | fallback
     guard_problems: list
+
+
+def repair_request(problems: list[str]) -> str:
+    """The follow-up message for the one re-ask: which checks failed and how to fix them."""
+    codes = list(dict.fromkeys(p.split(" ")[0] for p in problems))
+    issues = "; ".join(PROBLEM_HELP.get(c, c) for c in codes)
+    return (f"Your reply cannot be sent because {issues}. Write the reply again for the same task, using only the "
+            f"facts given. Reply with the new text only.")
 
 
 class Responder:
@@ -67,26 +106,42 @@ class Responder:
                        guard_problems=[], prompt_tokens=0, completion_tokens=0)
         return Reply(text, "template", [])
 
+    def _generate(self, messages, counts, cuts, kind, component, attempt):
+        result = self.llm.chat(messages, temperature=self.settings.temperature_respond,
+                               max_tokens=self.settings.max_tokens_respond)
+        self.log.write("llm_call", stage="respond", component=component, kind=kind, attempt=attempt,
+                       model=result.model, prompt_tokens=result.prompt_tokens,
+                       completion_tokens=result.completion_tokens, latency_ms=result.latency_ms,
+                       finish_reason=result.finish_reason, parts_tokens=counts, cuts=cuts, output=result.text,
+                       prompt=messages)
+        return result.text.strip().strip('"')
+
     def compose(self, *, kind: str, user_text: str, facts: dict, history: list[dict], done_ids: set[str],
                 fallback: str, suffix: str = "", tools_called: bool = True,
                 component: str = "responder.Responder.compose") -> Reply:
         facts_text = json.dumps(facts, ensure_ascii=False, default=str)
         convo = "\n".join(f"{m['role']}: {m['text']}" for m in history) or "none"
+        context_text = " ".join([user_text] + [m["text"] for m in history])
         messages, counts, cuts = self.context.build(
             [Part("system", self.system), Part("responder", self.rules)],
             [Part("history", convo, "Conversation so far", cuttable=True),
              Part("message", json.dumps(user_text, ensure_ascii=False), "Resident's latest message"),
              Part("facts", facts_text, "Facts"),
              Part("task", KIND_GUIDANCE[kind], "Your task")])
-        result = self.llm.chat(messages, temperature=self.settings.temperature_respond,
-                               max_tokens=self.settings.max_tokens_respond)
-        self.log.write("llm_call", stage="respond", component=component, kind=kind, model=result.model,
-                       prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
-                       latency_ms=result.latency_ms, finish_reason=result.finish_reason, parts_tokens=counts,
-                       cuts=cuts, output=result.text, prompt=messages)
-        text = result.text.strip().strip('"')
-        problems = self.check(text, facts_text, done_ids, tools_called)
+        text = self._generate(messages, counts, cuts, kind, component, attempt=1)
+        problems = self.check(text, facts_text, done_ids, tools_called, context_text)
         source = "llm"
+        for attempt in range(2, 2 + self.settings.respond_repair_attempts):
+            if not problems:
+                break
+            retry = messages + [{"role": "assistant", "content": text},
+                                {"role": "user", "content": repair_request(problems)}]
+            new_text = self._generate(retry, counts, cuts, kind, component, attempt=attempt)
+            new_problems = self.check(new_text, facts_text, done_ids, tools_called, context_text)
+            self.log.write("reply_repair", stage="respond", component="responder.Responder.compose", kind=kind,
+                           attempt=attempt, problems_before=problems, problems_after=new_problems,
+                           fixed=not new_problems)
+            text, problems, source = new_text, new_problems, "llm_repaired"
         if problems or not text:
             text, source = fallback, "fallback"
         removed = []
@@ -106,13 +161,32 @@ class Responder:
         return Reply(text, source, problems)
 
     @staticmethod
-    def check(text: str, facts_text: str, done_ids: set[str], tools_called: bool = True) -> list[str]:
+    def check(text: str, facts_text: str, done_ids: set[str], tools_called: bool = True,
+              context_text: str = "") -> list[str]:
+        """Problems that stop a reply from being sent (empty list = OK)."""
         problems = []
-        unknown = set(ID_PATTERN.findall(text)) - set(ID_PATTERN.findall(facts_text))
+        known = f"{facts_text} {context_text}"
+        unknown = set(ID_PATTERN.findall(text)) - set(ID_PATTERN.findall(known))
         if unknown:
             problems.append(f"UNVERIFIED_ID {sorted(unknown)}")
         if SUCCESS_CLAIM.search(text) and not done_ids:
             problems.append("UNVERIFIED_SUCCESS_CLAIM")
         if ACTION_CLAIM.search(text) and not tools_called:
             problems.append("UNVERIFIED_ACTION_CLAIM")
+        flats = set(FLAT_PATTERN.findall(text)) - set(FLAT_PATTERN.findall(known))
+        if flats:
+            problems.append(f"UNVERIFIED_FLAT {sorted(flats)}")
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            if NEGATION.search(sentence):
+                continue
+            if PAYMENT_CLAIM.search(sentence):
+                problems.append(f"PAYMENT_CLAIM {sentence[:60]!r}")
+            elif FEE_CHARGED.search(sentence) and FEE_WORDS.search(sentence):
+                problems.append(f"FEE_ALREADY_CHARGED {sentence[:60]!r}")
+        channels = {m.lower() for m in UNKNOWN_CHANNEL.findall(text)} - \
+            {m.lower() for m in UNKNOWN_CHANNEL.findall(known)}
+        if channels:
+            problems.append(f"UNKNOWN_CHANNEL {sorted(channels)}")
+        if MARKUP.search(text):
+            problems.append("FORMAT")
         return problems
