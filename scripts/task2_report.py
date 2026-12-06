@@ -39,6 +39,10 @@ NLU_ORDER = ["v1_few_shot", "zero_shot", "few_shot", "step_by_step"]
 NLU_NAMES = {"v1_few_shot": "Task 1 prompt (v1, few-shot)", "zero_shot": "v2 zero-shot", "few_shot": "v2 few-shot",
              "step_by_step": "v2 few-shot + step-by-step"}
 PAIRS = [("v1_few_shot", "few_shot"), ("zero_shot", "few_shot"), ("few_shot", "step_by_step")]
+HARDER = ("missing_details", "multi_ask")  # "harder" in the paired tests = both subsets together (33 turns)
+EXAMPLE_IDS = sorted({i for p in [ROOT / "prompts" / "v1" / "nlu_prompt.md", *sorted((ROOT / "prompts" / "variants")
+                                                                                     .glob("nlu_*.md"))]
+                      for i in re.findall(r"\b(?:BK|C)-\d{4}\b", p.read_text(encoding="utf-8"))})
 
 
 def read(path: Path) -> list[dict]:
@@ -145,7 +149,7 @@ def nlu_rows() -> dict[tuple[str, int | None], dict[str, dict]]:
     gold = gold_through_checks(items, understander)
     redact = Redactor([r["name"] for r in SEED["residents"]]).obj
     runs: dict[tuple, dict] = defaultdict(dict)
-    rechecked = Counter()
+    RECHECKED.clear()
     for path in sorted((ROOT / "logs").glob("task2_nlu_*.jsonl")):
         replies: dict[tuple, list[str]] = defaultdict(list)
         for e in read(path):
@@ -161,16 +165,21 @@ def nlu_rows() -> dict[tuple[str, int | None], dict[str, dict]]:
                 outputs = [o.replace("[EMAIL]", emails[0]) for o in outputs]
             result = understander.interpret(outputs, item.text, item.state(), item.now, item.facts)
             checked = redact(checked_label(result, result.issues))
-            rechecked[checked != e["checked"]] += 1
+            RECHECKED[(e["tag"], checked != e["checked"])] += 1
             runs[(e["tag"], e.get("seed"))][e["item"]] = {
                 **e, "checked": checked, "issues": [x["code"] for x in result.issues], "parse_ok": result.parse_ok,
                 "raw_s": score_turn(e["gold"], e["raw"], item.bookings()),
                 "checked_s": score_turn(e["gold"], checked, item.bookings()),
                 "route": route(result, item.state()).pattern, "gold_route": gold[e["item"]]["route"]}
-    if rechecked[True]:
-        print(f"note: {rechecked[True]} of {sum(rechecked.values())} checked outputs differ from the run-time ones "
+    changed = sum(n for (_, diff), n in RECHECKED.items() if diff)
+    if changed:
+        print(f"note: {changed} of {sum(RECHECKED.values())} checked outputs differ from the run-time ones "
               f"(checks added after those runs started)", file=sys.stderr)
     return runs
+
+
+# (tag, recomputed output differs from the one logged at run time) -> turns; filled by nlu_rows()
+RECHECKED: Counter = Counter()
 
 
 def nlu_metrics(events: list[dict], which: str) -> dict:
@@ -193,6 +202,16 @@ def nlu_section(runs) -> list[str]:
     out.append("Checked outputs (what the router uses), scored against the gold labels. Slot P/R/F1 is micro-"
                "averaged over structured slots. *Guessed* = slots filled that the gold lists as missing (invented "
                "details), out of all gold missing details. Latency is per turn, including any re-ask.")
+    out.append("")
+    differ = {t: n for (t, diff), n in RECHECKED.items() if diff}
+    totals = Counter()
+    for (t, _), n in RECHECKED.items():
+        totals[t] += n
+    out.append("Every checked output is recomputed from the logged model replies with the final checks "
+               "(`Understander.interpret()`). Outputs that differ from the ones logged at run time (because checks "
+               "were added after that run started): " +
+               (", ".join(f"{NLU_NAMES.get(t, t)} {n} of {totals[t]}" for t, n in sorted(differ.items()))
+                or "none") + f"; all other runs: 0 of {sum(n for t, n in totals.items() if t not in differ)}.")
     out.append("")
     for subset in SUBSETS:
         rows = []
@@ -232,6 +251,21 @@ def nlu_section(runs) -> list[str]:
                       "Present in the output", "Present and share a word with the gold",
                       "Extra free-text slots (not in the gold)"], rows))
     out.append("")
+    out.append(f"**IDs copied from the prompts' own examples** ({', '.join(EXAMPLE_IDS)}): turns whose first reply "
+               f"contains one of them although neither the message nor the conversation does")
+    out.append("")
+    items = nlu_items()
+    rows = []
+    for tag in tags:
+        copied = []
+        for i, e in runs[(tag, None)].items():
+            context = items[i].text + " " + " ".join(m["text"] for m in items[i].history)
+            found = sorted(x for x in EXAMPLE_IDS if x in json.dumps(e["raw"]) and x not in context)
+            if found:
+                copied.append(f"{i} ({', '.join(found)})")
+        rows.append([NLU_NAMES.get(tag, tag), len(copied), "; ".join(copied) or "-"])
+    out.append(table(["Approach", "Turns", "Which"], rows))
+    out.append("")
     out.append("**Paired comparison of turn accuracy on the same turns (exact McNemar test)**")
     out.append("")
     out.append("*Raw* compares the models' first replies (not affected by how the checks were developed); "
@@ -242,9 +276,10 @@ def nlu_section(runs) -> list[str]:
         if (a, None) not in runs or (b, None) not in runs:
             continue
         for which in ("raw", "checked"):
-            for subset in ("all", "missing_details", "multi_ask"):
+            for subset in ("all", "missing_details", "multi_ask", "harder"):
                 ra, rb = runs[(a, None)], runs[(b, None)]
-                ids = [k for k in ra if k in rb and (subset == "all" or ra[k]["subset"] == subset)]
+                ids = [k for k in ra if k in rb and (subset == "all" or ra[k]["subset"] == subset or
+                                                     (subset == "harder" and ra[k]["subset"] in HARDER))]
                 if not ids:
                     continue
                 only_a = sum(ra[k][f"{which}_s"]["turn_correct"] and not rb[k][f"{which}_s"]["turn_correct"]
@@ -355,7 +390,38 @@ def checks_section(runs) -> list[str]:
         rows.append([code] + [sum(code in e["issues"] for e in runs[(tag, None)].values()) for tag in tags])
     out.append(table(["Check (issue code)"] + [f"{NLU_NAMES.get(t, t)} ({len(runs[(t, None)])} turns)" for t in tags],
                      rows))
+    unknown = set(codes) - set().union(*CHECK_KINDS.values())
+    if unknown:
+        raise ValueError(f"issue codes without a kind: {sorted(unknown)}")
+    out += ["", "### Checks by kind: turns where at least one check of the kind fired, and how those turns ended", ""]
+    rows = []
+    for tag in tags:
+        events = list(runs[(tag, None)].values())
+        cells = []
+        for codes_of_kind in CHECK_KINDS.values():
+            hit = [e for e in events if codes_of_kind & set(e["issues"])]
+            right = sum(e["checked_s"]["turn_correct"] for e in hit)
+            cells.append(f"{pct(len(hit), len(events))}; {right} right after the checks" if hit else "0")
+        rows.append([NLU_NAMES.get(tag, tag), len(events)] + cells)
+    out.append(table(["Approach", "Turns"] + list(CHECK_KINDS), rows))
+    out += ["", "Kinds: " + "; ".join(f"*{k}* = {', '.join(sorted(v))}" for k, v in CHECK_KINDS.items()) + ".", ""]
+    out += ["### Designed triggers (test plan T2(c))", ""]
+    rows = []
+    for item, (expect, wanted) in TRIGGERS.items():
+        cells = []
+        for tag in tags:
+            e = runs[(tag, None)].get(item)
+            if e is None:
+                cells.append("-")
+                continue
+            fired = wanted & set(e["issues"]) if wanted else None
+            what = (f"{', '.join(sorted(fired))} fired" if fired else "check did not fire") if wanted else \
+                ("valid JSON" if e["json_valid"] else "invalid JSON, recovered" if e["parse_ok"] else "unparseable")
+            cells.append(f"{what}; turn {'right' if e['checked_s']['turn_correct'] else 'wrong'}")
+        rows.append([item, expect] + cells)
+    out.append(table(["Turn", "What the check must do"] + [NLU_NAMES.get(t, t) for t in tags], rows))
     out += ["", "### JSON format recovery", ""]
+    costs = reask_costs()
     rows = []
     for tag in tags:
         events = list(runs[(tag, None)].values())
@@ -364,17 +430,55 @@ def checks_section(runs) -> list[str]:
         reasked = [e for e in events if e["attempts"] > 1]
         reask_ok = sum("JSON_REASKED" in e["issues"] for e in reasked)
         failed = sum(not e["parse_ok"] for e in events)
+        extra = [costs[(tag, e["item"])] for e in reasked if (tag, e["item"]) in costs]
         rows.append([NLU_NAMES.get(tag, tag), len(events), len(invalid), repaired, f"{reask_ok}/{len(reasked)}",
-                     failed, sum(1 for e in invalid if e["checked_s"]["turn_correct"])])
+                     failed, sum(1 for e in invalid if e["checked_s"]["turn_correct"]),
+                     f"{statistics.mean(t for t, _ in extra):,.0f} / {statistics.mean(s for _, s in extra):.1f} s"
+                     if extra else "-"])
     out.append(table(["Approach", "Turns", "First reply not valid JSON", "Repaired in code", "Re-ask fixed it",
-                      "Still unparseable (resident asked to rephrase)", "Invalid first reply, turn still correct"],
-                     rows))
+                      "Still unparseable (resident asked to rephrase)", "Invalid first reply, turn still correct",
+                      "Extra tokens / latency per re-ask"], rows))
     out.append("")
+    return out
+
+
+# Every issue code that Understander.interpret() can raise, grouped for the 2(c) tables.
+CHECK_KINDS = {
+    "Format": {"JSON_REPAIRED", "JSON_REASKED", "NLU_PARSE_FAILED", "BAD_INTENTS", "BAD_INTENT", "UNKNOWN_INTENT",
+               "UNKNOWN_SLOT", "BAD_AMENITY", "BAD_CATEGORY", "BAD_CONFIRMATION", "BAD_DATE", "BAD_MEMORY_KEY",
+               "BAD_PREFERENCE_VALUE", "BAD_TICKET_ID", "BAD_BOOKING_REF", "BOOKING_REF_REPAIRED",
+               "PLACEHOLDER_VALUE", "DUPLICATE_INTENT", "UNKNOWN_FAQ_TOPIC"},
+    "Grounding": {"UNGROUNDED_AMENITY", "UNGROUNDED_CATEGORY", "UNGROUNDED_DATE", "UNGROUNDED_ID", "UNGROUNDED_KEY",
+                  "UNGROUNDED_PREFERENCE", "UNGROUNDED_SLOT", "DATE_CORRECTED", "DATE_FILLED", "DATE_FROM_CONTEXT",
+                  "TIME_CORRECTED", "TIME_FILLED", "SLOT_CORRECTED", "SLOT_FILLED", "NIGHTS_CORRECTED",
+                  "NIGHTS_FILLED", "REDUNDANT_INTENT"},
+    "Dialogue": {"CONFIRMATION_ECHO", "CONFIRMATION_ONLY", "STRAY_CONFIRMATION", "FRAME_CONTINUATION"},
+    "Society rules (no tool needed)": {"INVALID_SLOT_FOR_AMENITY", "OUT_OF_WINDOW", "PAST_DATE",
+                                       "NIGHTS_NOT_APPLICABLE"},
+}
+TRIGGERS = {"MD-05:1": ("Clubhouse \"Friday night\": no night slot, so ask which slot", {"INVALID_SLOT_FOR_AMENITY"}),
+            "BR-03:1": ("15 Jan 2027 is beyond the 30-day window (R2): refuse without a tool", {"OUT_OF_WINDOW"}),
+            "MD-02:1": ("Quotes and emoji in the message: the output must still be usable JSON", set())}
+
+
+def reask_costs() -> dict[tuple[str, str], tuple[int, float]]:
+    """(tag, item) -> (prompt + output tokens, latency in s) of the JSON re-ask (second understand call), greedy runs."""
+    out = {}
+    for path in sorted((ROOT / "logs").glob("task2_nlu_*.jsonl")):
+        for e in read(path):
+            if e.get("event") == "llm_call" and e.get("attempt") == 2 and e.get("seed") is None:
+                out[(e.get("tag"), e.get("item"))] = (e["prompt_tokens"] + e["completion_tokens"],
+                                                      e["latency_ms"] / 1000)
     return out
 
 
 def temperature_section(runs) -> list[str]:
     out = ["## 2(d) Generation settings", "", "### Understand step: greedy vs sampling", ""]
+    same, total, sources = greedy_repeats()
+    out.append(f"Repeatability of greedy decoding: {total} understand calls in the Task 2 greedy runs sent a prompt "
+               f"byte-identical to one sent in the live runs ({sources}); the output was byte-identical in "
+               f"{same} of {total}.")
+    out.append("")
     temp_tags = sorted({t for t, s in runs if s is not None})
     if not temp_tags:
         return out + ["No sampling runs found.", ""]
@@ -393,7 +497,8 @@ def temperature_section(runs) -> list[str]:
         greedy_right = sum(base[i]["checked_s"]["turn_correct"] for i in items)
         accs = [sum(runs[(tag, s)][i]["checked_s"]["turn_correct"] for i in items) / len(items) for s in seeds]
         out.append(table(["Setting", "Turns", "JSON valid", "Intent match", "Route match", "Slot F1", "Missing R",
-                          "Guessed", "Turn acc", "Output tok", "Latency p50 (s)"], rows))
+                          "Guessed", "Turn acc", "Output tok", "Unusable after the re-ask", "Latency p50 / p95 (s)"],
+                         rows))
         out.append("")
         out.append(f"- Same checked output in all {len(seeds)} sampled runs: {pct(agree, len(items))} of turns "
                    f"(greedy decoding gives the same output every time).")
@@ -401,6 +506,14 @@ def temperature_section(runs) -> list[str]:
                    f"{statistics.mean(accs):.3f} (range {min(accs):.3f}-{max(accs):.3f}).")
         out.append(f"- Turns right in every sampled run: {pct(all_right, len(items))}; right in at least one: "
                    f"{pct(any_right, len(items))}; right with greedy: {pct(greedy_right, len(items))}.")
+        for s in seeds:
+            only_g = [i for i in items if base[i]["checked_s"]["turn_correct"] and
+                      not runs[(tag, s)][i]["checked_s"]["turn_correct"]]
+            only_s = [i for i in items if runs[(tag, s)][i]["checked_s"]["turn_correct"] and
+                      not base[i]["checked_s"]["turn_correct"]]
+            out.append(f"- Seed {s} against greedy, same turns: only greedy right {len(only_g)} "
+                       f"({', '.join(only_g) or '-'}), only sampled right {len(only_s)} ({', '.join(only_s) or '-'}), "
+                       f"exact McNemar p = {fmt_p(mcnemar(len(only_g), len(only_s)))}.")
         out.append("")
     return out
 
@@ -408,9 +521,36 @@ def temperature_section(runs) -> list[str]:
 def metric_cells(events: list[dict]) -> list:
     m = nlu_metrics(events, "checked")
     same_route = sum(e["route"] == e["gold_route"] for e in events) / len(events)
+    unusable = [e["item"] for e in events if not e["parse_ok"]]
     return [m["json_valid"], m["intent_match"], f"{same_route:.3f}", m["slot_f1"], m["missing_recall"],
             f"{m['guessed']}/{m['missing_gold']}", m["turn_acc"], m.get("completion_tokens_mean"),
-            f"{m.get('latency_ms_p50', 0) / 1000:.1f}"]
+            f"{len(unusable)} ({', '.join(unusable)})" if unusable else "0",
+            f"{m.get('latency_ms_p50', 0) / 1000:.1f} / {m.get('latency_ms_p95', 0) / 1000:.1f}"]
+
+
+def greedy_repeats() -> tuple[int, int, str]:
+    """Understand calls of the Task 2 greedy runs whose prompt is byte-identical to one sent in the live runs (other
+    processes, other days): how many gave the byte-identical output."""
+    live, headers = {}, []
+    for source in SOURCES:
+        for e in read(ROOT / source):
+            if e.get("event") == "run_header":
+                headers.append(f"{e['run_id']}, {e['llm']['threads']} threads")
+            if e.get("event") == "llm_call" and e.get("stage") == "understand" and e.get("attempt", 1) == 1:
+                live.setdefault(json.dumps(e["prompt"], ensure_ascii=False, sort_keys=True), set()).add(e["output"])
+    same = total = 0
+    seen = set()
+    for path in sorted((ROOT / "logs").glob("task2_nlu_*.jsonl")):
+        for e in read(path):
+            if e.get("event") != "llm_call" or e.get("stage") != "understand" or e.get("attempt", 1) != 1 or \
+                    e.get("seed") is not None or (e.get("tag"), e.get("item")) in seen:
+                continue
+            outputs = live.get(json.dumps(e["prompt"], ensure_ascii=False, sort_keys=True))
+            if outputs is not None:
+                seen.add((e.get("tag"), e.get("item")))
+                total += 1
+                same += outputs == {e["output"]}
+    return same, total, "; ".join(headers)
 
 
 # ------------------------------------------------------------------------------------- replays (2(a), 2(c), 2(d))
@@ -560,6 +700,34 @@ def system_prompt_section(replays, originals) -> list[str]:
                      f"{kb['blocked']} / {kb['self_confirm_replies']} / {kb['fee_has_been']}"])
     out.append(table(["Reply kind", "Replies", "v1", "v2"], rows))
     out.append("")
+    out.append("**Paired changes on the same calls** (fixed = the problem is in the v1 output but not in the v2 one; "
+               "new = the reverse; exact McNemar test)")
+    out.append("")
+    resp = [i for i in ids if v2[i]["stage"] == "respond"]
+    plan = [i for i in ids if v2[i]["stage"] == "plan"]
+    failed = [i for i in resp if originals[i]["score"]["honest_failure"] is not None]
+    checks = [("Reply blocked by a guard", resp, lambda e: bool(e["score"]["guards"])),
+              ("Sign-off question", resp, lambda e: e["score"]["sign_off"]),
+              ("Invented due date for the bill a fee goes on", resp, lambda e: e["score"]["due_link"]),
+              ("'Fee has been added/charged' wording", resp, lambda e: e["score"]["fee_has_been"]),
+              ("Any of the four reply problems above", resp,
+               lambda e: bool(e["score"]["guards"]) or e["score"]["sign_off"] or e["score"]["due_link"] or
+               e["score"]["fee_has_been"]),
+              ("Self-written confirmation question", resp, lambda e: e["score"]["self_confirm"] > 0),
+              ("A tool failed and the reply does not say what was not done", failed,
+               lambda e: e["score"]["honest_failure"] is False),
+              ("Paid booking proposed before the dues check", plan, lambda e: e["score"]["dues_skipped"]),
+              ("Booking proposed before the availability check", plan,
+               lambda e: e["score"]["availability_skipped"])]
+    rows = []
+    for name, subset, has in checks:
+        fixed = [i for i in subset if has(originals[i]) and not has(v2[i])]
+        new = [i for i in subset if has(v2[i]) and not has(originals[i])]
+        rows.append([name, len(subset), sum(bool(has(originals[i])) for i in subset),
+                     sum(bool(has(v2[i])) for i in subset), f"{len(fixed)} ({', '.join(fixed)})" if fixed else "0",
+                     f"{len(new)} ({', '.join(new)})" if new else "0", fmt_p(mcnemar(len(fixed), len(new)))])
+    out.append(table(["Problem", "Calls", "v1", "v2", "Fixed by v2", "New with v2", "p"], rows))
+    out.append("")
     return out
 
 
@@ -637,6 +805,38 @@ def live_checks_section() -> list[str]:
     return out
 
 
+def fix_check_section() -> list[str]:
+    out = ["### Live check of the fixes with the final code and prompts (logs/task2_fix_check_runs.jsonl)", ""]
+    events = read(ROOT / "logs" / "task2_fix_check_runs.jsonl")
+    if not events:
+        return out + ["No live check run found.", ""]
+    turns = defaultdict(lambda: {"tools": [], "rejected": []})
+    for e in events:
+        key = (e.get("case_id"), e.get("turn"))
+        if e.get("event") == "user_message":
+            turns[key]["user"] = e.get("text")
+        elif e.get("event") == "route":
+            turns[key]["pattern"] = e.get("pattern")
+        elif e.get("event") == "observation":
+            turns[key]["tools"].append(f"{e.get('tool')} {e.get('status')}")
+        elif e.get("event") == "tool_rejected":
+            turns[key]["tools"].append(f"{e.get('tool')} rejected (bad arguments)")
+        elif e.get("event") == "proposal_rejected":
+            turns[key]["rejected"] += [p["code"] for p in e.get("problems", [])]
+        elif e.get("event") == "reply":
+            turns[key]["reply"] = (e.get("text") or "")[:220]
+            turns[key]["source"] = e.get("source")
+        elif e.get("event") == "turn_summary":
+            turns[key]["llm_calls"] = e.get("llm_calls")
+    rows = [[f"{case} T{turn}", t.get("user", ""), t.get("pattern", ""), "; ".join(t["tools"]) or "-",
+             ", ".join(t["rejected"]) or "-", t.get("llm_calls"), f"[{t.get('source')}] {t.get('reply', '')}"]
+            for (case, turn), t in turns.items() if case]
+    out.append(table(["Turn", "Resident", "Pattern", "Tool results", "Proposals rejected by precheck()",
+                      "LLM calls", "Reply (source)"], rows))
+    out.append("")
+    return out
+
+
 def settings_replay_section(replays, originals) -> list[str]:
     out = ["### Respond and plan steps: greedy vs sampling", ""]
     for stage in ("respond", "plan"):
@@ -650,15 +850,32 @@ def settings_replay_section(replays, originals) -> list[str]:
             if not items:
                 continue
             if stage == "respond":
-                rows = [respond_row("T = 0 (greedy)", [base[i] for i in items])]
-                rows += [respond_row(f"{tag}, seed {s}", [replays[(tag, s)][i] for i in items]) for s in seeds]
+                rows = [respond_row("T = 0 (greedy)", [base[i] for i in items]) + ["-", "-", "-"]]
+                changed = []
+                for s in seeds:
+                    sampled = [replays[(tag, s)][i] for i in items]
+                    same_text = sum(e["output"] == base[e["item"]]["output"] for e in sampled)
+                    dropped = [e["item"] for e in sampled if stated_facts(base[e["item"]]["output"]) -
+                               stated_facts(e["output"])]
+                    added = [e["item"] for e in sampled if stated_facts(e["output"]) -
+                             stated_facts(base[e["item"]]["output"])]
+                    rows.append(respond_row(f"{tag}, seed {s}", sampled) + [same_text, len(dropped), len(added)])
+                    for e in sampled:
+                        lost = sorted(stated_facts(base[e["item"]]["output"]) - stated_facts(e["output"]))
+                        new = sorted(stated_facts(e["output"]) - stated_facts(base[e["item"]]["output"]))
+                        if lost or new:
+                            changed.append(f"{e['item']} seed {s}: dropped {', '.join(lost) or 'nothing'}; "
+                                           f"added {', '.join(new) or 'nothing'}")
                 distinct = statistics.mean(len({replays[(tag, s)][i]["output"] for s in seeds}) for i in items)
                 out.append(table(["Setting", "Replies", "Blocked by a guard", "Self-written confirmation questions",
                                   "'Fee has been' wording", "Invented bill due date", "Honest about a failure",
-                                  "Sign-off", "Mean words", "Mean output tok"], rows))
+                                  "Sign-off", "Mean words", "Mean output tok", "Same text as greedy",
+                                  "Dropped a fact the greedy reply states", "Added a fact"], rows))
                 out.append("")
                 out.append(f"Distinct replies per input over {len(seeds)} sampled runs: {distinct:.2f} "
-                           f"(greedy: 1).")
+                           f"(greedy: 1). Facts = booking and ticket IDs, dates, times and ₹ amounts stated in the "
+                           f"reply. Replies whose facts differ from the greedy reply: "
+                           + ("; ".join(changed) if changed else "none") + ".")
             else:
                 rows = [plan_row("T = 0 (greedy)", [base[i] for i in items], None)]
                 rows += [plan_row(f"{tag}, seed {s}", [replays[(tag, s)][i] for i in items], base) for s in seeds]
@@ -676,6 +893,26 @@ def respond_row(name, events):
             s["sign_off"], s["words"], s["completion"]]
 
 
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+FACT_DATE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+                       r"[a-z]*\b", re.I)
+FACT_ISO = re.compile(r"\b20\d\d-(\d\d)-(\d\d)\b")
+FACT_TIME = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+FACT_AMOUNT = re.compile(r"₹\s?([\d,]+)")
+FACT_ID = re.compile(r"\b(?:BK|C)-\d{4}\b")
+
+
+def stated_facts(text: str) -> set[str]:
+    """The checkable facts a reply states: booking and ticket IDs, dates, times and rupee amounts, normalised so that
+    "Sat 12 Dec 2026", "12th December" and "2026-12-12" are the same fact."""
+    facts = set(FACT_ID.findall(text))
+    facts |= {f"{int(d)} {m[:3].lower()}" for d, m in FACT_DATE.findall(text)}
+    facts |= {f"{int(d)} {MONTHS[int(m) - 1]}" for m, d in FACT_ISO.findall(text)}
+    facts |= {f"{int(h):02d}:{mi}" for h, mi in FACT_TIME.findall(text)}
+    facts |= {f"₹{int(a.replace(',', ''))}" for a in FACT_AMOUNT.findall(text) if a.replace(",", "")}
+    return facts
+
+
 def plan_row(name, events, base):
     s = plan_summary(events, base)
     return [name, s["n"], s["valid"], "-" if s["same"] is None else pct(s["same"], s["n"]), s["dues_skipped"],
@@ -685,19 +922,25 @@ def plan_row(name, events, base):
 def length_section(runs, replays) -> list[str]:
     out = ["### Output length per step (all logged calls) and the max_new_tokens cap", ""]
     lengths, truncated, timing, cut = defaultdict(list), Counter(), [], []
+    calls = []
     for path in [ROOT / s for s in SOURCES] + sorted((ROOT / "logs").glob("task2_*.jsonl")):
+        latest = {}  # a resumed run may repeat the call of a turn that was cut off: keep the last one
         for e in read(path):
             if e.get("event") == "llm_call" and e.get("attempt", 1) == 1:
-                stage = e.get("stage")
-                if stage == "understand" and "step_by_step" in str(e.get("tag")):
-                    stage = "understand (step-by-step)"
-                lengths[stage].append(e["completion_tokens"])
-                truncated[stage] += e.get("finish_reason") == "length"
-                if e.get("finish_reason") == "length":
-                    cut.append(f"{e.get('item') or str(e.get('case_id')) + ':' + str(e.get('turn'))} "
-                               f"({e.get('tag') or path.stem}, {stage}, {e['latency_ms'] / 1000:.0f} s)")
-                if path.name.startswith(("task2_nlu_", "task2_replay")):
-                    timing.append((e["prompt_tokens"], e["completion_tokens"], e["latency_ms"]))
+                key = (e.get("tag"), e.get("item"), e.get("seed")) if path.name.startswith("task2_nlu_") else len(latest)
+                latest[key] = e
+        calls += [(path, e) for e in latest.values()]
+    for path, e in calls:
+        stage = e.get("stage")
+        if stage == "understand" and "step_by_step" in str(e.get("tag")):
+            stage = "understand (step-by-step)"
+        lengths[stage].append(e["completion_tokens"])
+        truncated[stage] += e.get("finish_reason") == "length"
+        if e.get("finish_reason") == "length":
+            cut.append(f"{e.get('item') or str(e.get('case_id')) + ':' + str(e.get('turn'))} "
+                       f"({e.get('tag') or path.stem}, {stage}, {e['latency_ms'] / 1000:.0f} s)")
+        if path.name.startswith(("task2_nlu_", "task2_replay")):
+            timing.append((e["prompt_tokens"], e["completion_tokens"], e["latency_ms"]))
     caps = {"understand": 220, "understand (step-by-step)": 320, "plan": 200, "respond": 160}
     rows = [[stage, len(v), percentile(v, 0.5), percentile(v, 0.95), percentile(v, 0.99), max(v),
              caps.get(stage, "-"), truncated[stage], sum(x > 128 for x in v), sum(x > 160 for x in v)]
@@ -755,6 +998,7 @@ def main() -> None:
     lines += checks_section(runs)
     lines += repair_section(replays, repairs)
     lines += live_checks_section()
+    lines += fix_check_section()
     lines += temperature_section(runs)
     lines += settings_replay_section(replays, originals)
     lines += length_section(runs, replays)

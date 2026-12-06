@@ -19,13 +19,13 @@ Model and set-up for these runs:
 
 **The three main things ServiceMate does**
 
-1. **Amenity bookings:** check availability, then book, cancel or move a booking for the clubhouse hall, the badminton court or the guest room, following the society's rules:
+1. **Book Clubhouse:** check availability, then book, cancel or move a booking for the clubhouse hall, the badminton court or the guest room, following the society's rules:
    - no paid bookings while a bill is more than 30 days overdue;
    - bookings at most 30 days ahead (7 for badminton);
    - at most 2 clubhouse bookings per flat per month;
    - no cancellations within 24 hours of the start.
-2. **Maintenance dues:** explain the flat's bills, what is overdue, and whether that blocks bookings.
-3. **Complaints:** raise a complaint, checking first for an open duplicate, and report its status and visit time.
+2. **Check Dues:** explain the flat's bills, what is overdue, and whether that blocks bookings.
+3. **Raise Complaints:** raise a complaint, checking first for an open duplicate, and report its status and visit time.
 
 It also answers society FAQs, and remembers the resident's preferences (only with consent) and past requests across sessions.
 

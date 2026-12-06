@@ -141,3 +141,10 @@ ok  v1_few_shot seed=None N-OOS-02   [out_of_scope] in=1115 out=15 18.2s wrong=[
 ok  v1_few_shot seed=None N-OOS-03   [out_of_scope] in=1116 out=15 16.7s wrong=[] issues=[]
 ok  v1_few_shot seed=None N-OOS-04   [out_of_scope] in=1115 out=15 16.6s wrong=[] issues=[]
 ok  v1_few_shot seed=None N-ST-01    [standard] in=1110 out=32 23.1s wrong=[] issues=[]
+
+run run-20261206-111139: v1_few_shot, 146 turns x 1 seed(s) -> D:\code-workspace\WILP-AIML\Semester 03\Conv AI\Assignment1\logs\task2_nlu_v1_few_shot.jsonl
+ERR v1_few_shot seed=None N-ST-02    [standard] in=1119 out=135 72.3s wrong=['set_preference.key'] issues=['JSON_REASKED', 'BAD_PREFERENCE_VALUE']
+ok  v1_few_shot seed=None N-ST-03    [standard] in=1111 out=39 24.3s wrong=[] issues=['PLACEHOLDER_VALUE', 'PLACEHOLDER_VALUE']
+ok  v1_few_shot seed=None N-ST-04    [standard] in=1113 out=34 23.4s wrong=[] issues=[]
+ERR v1_few_shot seed=None N-ST-05    [standard] in=1111 out=15 16.6s wrong=[] issues=[]
+ok  v1_few_shot seed=None N-ST-06    [standard] in=1119 out=62 32.2s wrong=[] issues=['NIGHTS_NOT_APPLICABLE', 'DATE_CORRECTED', 'TIME_CORRECTED']

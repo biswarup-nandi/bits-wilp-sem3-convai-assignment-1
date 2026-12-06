@@ -65,9 +65,10 @@ The prompts in `prompts/` are the ones Task 2 chose: system prompt v2 and the v2
 
 | Log | What produced it |
 |---|---|
-| `logs/task2_nlu_<approach>.jsonl` | `task2_nlu_eval.py`: the understand step on the 146 labelled turns, one file per prompting approach (the step-by-step prompt on the 42 harder turns only), plus `task2_nlu_temperature.jsonl` for sampling |
+| `logs/task2_nlu_<approach>.jsonl` | `task2_nlu_eval.py`: the understand step on the 146 labelled turns, one file per prompting approach (the step-by-step run was split over two processes, so it has a second file, `task2_nlu_step_by_step_2.jsonl`), plus `task2_nlu_temperature.jsonl` for sampling |
 | `logs/task2_collect_runs.jsonl` | `run_case.py` on 22 more cases with the Task 1 prompts (`prompts/v1`): the planner and responder calls that are replayed |
 | `logs/task2_replay.jsonl` | `task2_replay.py`: those calls replayed with the system prompt v1 or v2 and with other temperatures |
+| `logs/task2_fix_check_runs.jsonl` | `run_case.py` on the five cases whose problems Task 2 fixed, with the final code and prompts |
 
 ```bash
 # 2(b): one run per prompting approach (about 1 h each on the CPU used here)
