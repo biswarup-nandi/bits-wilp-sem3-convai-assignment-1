@@ -62,6 +62,8 @@ PROBLEM_HELP = {
     "UNKNOWN_CHANNEL": "it mentions a way to contact the society that does not exist; the only ones are this chat, "
                        "the society office (Mon-Sat 10:00-18:00) and intercom 100 for emergencies",
     "FORMAT": "it uses JSON, a list or markdown; write plain sentences",
+    "UNVERIFIED_CLAIM": "it says something was booked, cancelled or raised that the facts do not show as DONE; report "
+                        "each action exactly as its status in the facts",
 }
 
 KIND_GUIDANCE = {
@@ -118,10 +120,19 @@ class Responder:
 
     def compose(self, *, kind: str, user_text: str, facts: dict, history: list[dict], done_ids: set[str],
                 fallback: str, suffix: str = "", tools_called: bool = True,
-                component: str = "responder.Responder.compose") -> Reply:
+                component: str = "responder.Responder.compose", claim_check=None) -> Reply:
+        """claim_check: optional function reply -> unverified success claims (claims.unverified_claims), used in the
+        turns that run changes, where check() alone lets a claim about an action that was never done pass as soon as
+        some other action was done."""
         facts_text = json.dumps(facts, ensure_ascii=False, default=str)
         convo = "\n".join(f"{m['role']}: {m['text']}" for m in history) or "none"
         context_text = " ".join([user_text] + [m["text"] for m in history])
+
+        def problems_of(reply_text):
+            found = self.check(reply_text, facts_text, done_ids, tools_called, context_text)
+            claims = claim_check(reply_text) if claim_check else []
+            return found + ([f"UNVERIFIED_CLAIM {claims[0][:60]!r}"] if claims else [])
+
         messages, counts, cuts = self.context.build(
             [Part("system", self.system), Part("responder", self.rules)],
             [Part("history", convo, "Conversation so far", cuttable=True),
@@ -129,7 +140,7 @@ class Responder:
              Part("facts", facts_text, "Facts"),
              Part("task", KIND_GUIDANCE[kind], "Your task")])
         text = self._generate(messages, counts, cuts, kind, component, attempt=1)
-        problems = self.check(text, facts_text, done_ids, tools_called, context_text)
+        problems = problems_of(text)
         source = "llm"
         for attempt in range(2, 2 + self.settings.respond_repair_attempts):
             if not problems:
@@ -137,7 +148,7 @@ class Responder:
             retry = messages + [{"role": "assistant", "content": text},
                                 {"role": "user", "content": repair_request(problems)}]
             new_text = self._generate(retry, counts, cuts, kind, component, attempt=attempt)
-            new_problems = self.check(new_text, facts_text, done_ids, tools_called, context_text)
+            new_problems = problems_of(new_text)
             self.log.write("reply_repair", stage="respond", component="responder.Responder.compose", kind=kind,
                            attempt=attempt, problems_before=problems, problems_after=new_problems,
                            fixed=not new_problems)

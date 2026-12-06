@@ -17,16 +17,16 @@ flowchart TB
         NLU["<b>1 Understand</b><br/>nlu.py: Understander.understand()<br/>code checks: Understander._check()"]
         RT["<b>2 Route</b><br/>router.py: route()"]
         H["<b>Pattern handlers</b><br/>_do_no_agent_faq() _do_router_refusal()<br/>_do_rule_refusal() _do_slot_filling()<br/>_do_single_tool() _do_memory_op()<br/>_do_react_agent() _do_confirm_pending()"]
-        AG["<b>3 Plan / act / observe (ReAct)</b><br/>agent.py: ReActAgent.run(), _think()<br/>precheck(), record_observation()"]
-        RS["<b>4 Respond</b><br/>responder.py: Responder.compose()<br/>guards: Responder.check()"]
+        AG["<b>3 Plan / act / observe (ReAct)</b><br/>agent.py: ReActAgent.run(), _think()<br/>precheck(), incomplete(), required_checks()<br/>record_observation()<br/>Task 3(c) baseline: baseline.py: PlanOnceAgent.run()"]
+        RS["<b>4 Respond</b><br/>responder.py: Responder.compose()<br/>guards: Responder.check(),<br/>claims.py: unverified_claims()"]
         CM --> NLU --> RT -- "pattern" --> H
-        H -- "react_agent" --> AG --> RS
+        H -- "react_agent; re-plan after a failed<br/>confirmed change or direct read" --> AG --> RS
         H -- "other patterns" --> RS
     end
 
     subgraph LLMBOX["LLM"]
         direction TB
-        PR[/"prompts/: system_prompt.md, nlu_prompt.md,<br/>planner_prompt.md, responder_prompt.md"/]
+        PR[/"prompts/: system_prompt.md, nlu_prompt.md,<br/>planner_prompt.md, responder_prompt.md,<br/>baseline_planner_prompt.md"/]
         CTX["context.py: ContextBuilder.build()<br/>prompt parts, tokens per part, budget"]
         LLM["llm.py: HFLocalLLM.chat()<br/>Qwen3-4B-Instruct-2507, local CPU<br/>(or OpenAICompatLLM.chat())"]
         PR -.-> CTX --> LLM

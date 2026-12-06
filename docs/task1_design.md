@@ -43,7 +43,7 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 
 ![Figure 1: ServiceMate architecture](figures/architecture.png)
 
-*Figure 1. ServiceMate architecture. Each box names the file and function that implements it. The diagram source is [`figures/architecture.mmd`](figures/architecture.mmd). The unit test `test_architecture_diagram_names_exist_in_the_code` fails if any file or function named in the diagram does not exist in the code.*
+*Figure 1. ServiceMate architecture. Each box names the file and function that implements it. The diagram source is [`figures/architecture.mmd`](figures/architecture.mmd). The unit test `test_architecture_diagram_names_exist_in_the_code` fails if any file or function named in the diagram does not exist in the code. Task 3 added the re-plan path (a confirmed change or a direct read that fails goes back to the agent), `incomplete()` and `required_checks()`, the plan-once baseline it is compared with, and the claim guard `unverified_claims()`; see [Task 3](task3_tools_react.md).*
 
 | Component (brief's term) | File and function | What it does |
 |---|---|---|
@@ -70,7 +70,7 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 2. If a confirmed change was still running when the program stopped, `_resume_in_flight()` finishes it first, using its saved idempotency key.
 3. **Understand.** `Understander.understand()` calls the LLM. The prompt holds the message, a calendar of the next 14 days, saved preferences, the open request, anything waiting for yes/no, and the assistant's last message. `_check()` then validates the JSON, makes sure every date and time matches what the resident said, and applies rules that need no tool.
 4. **Route.** `route()` picks the pattern.
-5. **Plan, act, observe.** The handler for that pattern runs; only `react_agent` uses the LLM to plan. Every tool call goes through `ToolExecutor.call()` (faults, retries, breaker), then `ToolRegistry.invoke()` (validation, ownership, rules, idempotency), then SQLite. A change is never run in the turn it is proposed: it is saved as a pending action and runs only after the resident says yes.
+5. **Plan, act, observe.** The handler for that pattern runs; only `react_agent` uses the LLM to plan (since Task 3, also a confirmed change or a direct read that fails, so the plan can adapt). Every tool call goes through `ToolExecutor.call()` (faults, retries, breaker), then `ToolRegistry.invoke()` (validation, ownership, rules, idempotency), then SQLite. A change is never run in the turn it is proposed: it is saved as a pending action and runs only after the resident says yes.
 6. **Respond.** `Responder.compose()` writes the reply from verified facts and `check()` applies the guards. Where the wording must be exact, as in confirmation questions, refusals that come from rules, and slot-filling questions, code writes the text instead.
 7. The state is saved (also before every change), episodes go to long-term memory, and a turn summary with tokens and times goes to the log.
 

@@ -1,6 +1,7 @@
 """Run test cases from test-data/tests/test_cases.json through ServiceMate and log every step.
 
     python scripts/run_case.py FAQ-01 MS-01 --log logs/task1_runs.jsonl [--profile P0_clean] [--turns 1]
+        [--agent react|baseline] [--cases-file tests/task3_scenarios.json]
 
 Each requested case starts from the seed database and empty memory. If a case depends on another, the chain
 runs first in the same runtime, each session as a fresh program start on its own date. Scripted faults,
@@ -52,6 +53,20 @@ def describe_changes(before: dict, after: dict) -> list[str]:
     return lines or ["(no changes)"]
 
 
+def db_changes(before: dict, after: dict) -> list[dict]:
+    """The same diff as describe_changes(), as data for the log: inserted rows in full, updated rows as the changed
+    columns. Resident names never appear in these tables (only IDs), so the rows can be logged as they are."""
+    changes = []
+    for (table, key), row in after.items():
+        old = before.get((table, key))
+        if old is None:
+            changes.append({"op": "insert", "table": table, "key": key, "row": row})
+        elif old != row:
+            changes.append({"op": "update", "table": table, "key": key,
+                            "set": {k: v for k, v in row.items() if old.get(k) != v}})
+    return changes
+
+
 def resolve_label(conn, label_specs: dict, ref: str) -> str | None:
     table, row = label_specs[ref]
     if table == "bookings":
@@ -100,6 +115,8 @@ def run_case(case: dict, settings: Settings, llm, log, label_specs: dict, max_tu
     for op in case.get("pre_fixtures", []):
         apply_fixture(manager.conn, op, label_specs, case["session"]["start"])
     before = snapshot(manager.conn)
+    log.write("case_start", component="scripts.run_case", case_id=case["id"], agent=settings.agent,
+              fault_profile=settings.fault_profile, fault_plan=plan, turns=len(case["turns"]))
     print(f"\n=== {case['id']}: {case['title']} | resident {case['resident_id']} | {case['session']['start']}")
     turns = case["turns"][:max_turns] if max_turns else case["turns"]
     for n, turn in enumerate(turns, 1):
@@ -117,7 +134,10 @@ def run_case(case: dict, settings: Settings, llm, log, label_specs: dict, max_tu
             restart_after = n
         for op in case.get("mid_fixtures", []):
             if op.get("after_turn") == n:
+                ahead = snapshot(manager.conn)
                 apply_fixture(manager.conn, op, label_specs, op.get("at", case["session"]["start"]))
+                # What a fixture changes belongs to the starting state, not to ServiceMate's changes.
+                before.update({k: v for k, v in snapshot(manager.conn).items() if ahead.get(k) != v})
                 log.write("fixture", component="scripts.run_case", after_turn=n, op=op)
         if restart_after == n or turn.get("event_after") in ("RESTART", "CRASH_AND_RESTART"):
             manager.close()
@@ -126,6 +146,8 @@ def run_case(case: dict, settings: Settings, llm, log, label_specs: dict, max_tu
             manager = start_manager()
     after = snapshot(manager.conn)
     print("  database changes: " + "; ".join(describe_changes(before, after)))
+    log.write("case_end", component="scripts.run_case", case_id=case["id"], agent=settings.agent,
+              turns_run=len(turns), db_changes=db_changes(before, after))
     for op in case["expected_end_state"]["db_changes"]:
         if op["op"] == "insert" and op.get("as"):
             label_specs[op["as"]] = (op["table"], op["row"])
@@ -141,11 +163,17 @@ def main() -> None:
     parser.add_argument("--profile", default=None, help="fault profile (P0_clean, P1_random)")
     parser.add_argument("--turns", type=int, default=None, help="run only the first N turns of each case")
     parser.add_argument("--note", default="", help="note stored in the run header")
+    parser.add_argument("--agent", choices=("react", "baseline"), default=None,
+                        help="planner for tool tasks: the ReAct loop (default) or the plan-once baseline")
+    parser.add_argument("--cases-file", default=None,
+                        help="extra cases in the test_cases.json format (e.g. tests/task3_scenarios.json)")
     args = parser.parse_args()
 
-    settings = Settings.from_env(fault_profile=args.profile,
+    settings = Settings.from_env(fault_profile=args.profile, agent=args.agent,
                                  log_path=Path(args.log).resolve() if args.log else None)
     cases = {c["id"]: c for c in json.loads((settings.tests_dir / "test_cases.json").read_text(encoding="utf-8"))["cases"]}
+    if args.cases_file:
+        cases.update({c["id"]: c for c in json.loads(Path(args.cases_file).read_text(encoding="utf-8"))["cases"]})
     llm = make_llm(settings)
     log = make_log(settings)
     write_run_header(log, settings, llm, note=args.note or f"run_case {' '.join(args.cases)}")

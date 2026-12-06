@@ -67,6 +67,14 @@ class ToolSpec:
         args = ", ".join(n if p.required else f"{n}?" for n, p in self.params.items())
         return f"{self.name}({args}) [{self.kind.upper()}]: {self.description}"
 
+    def usage(self) -> str:
+        """The exact arguments, quoted in VALIDATION errors so the planner can correct its call."""
+        if not self.params:
+            return f"{self.name} takes no arguments"
+        parts = [f"{n}{'' if p.required else '?'}: {'|'.join(p.enum) if p.enum else p.description or 'text'}"
+                 for n, p in self.params.items()]
+        return f"{self.name}({', '.join(parts)})"
+
 
 def _rule(ctx: ToolContext, rule_id: str) -> dict:
     return next(r for r in ctx.rules["rules"] if r["id"] == rule_id).get("params", {})
@@ -211,6 +219,8 @@ def check_availability(ctx: ToolContext, amenity: str, date: str, slot: str | No
         cap = _rule(ctx, "R3")["max_per_flat_per_month"]
         used = _clubhouse_used(ctx, day.isoformat()[:7])
         result.update(monthly_used=len(used), monthly_cap=cap)
+        if len(used) >= cap:
+            result.pop("other_free_slots", None)
     result["summary"] = _availability_summary(result, statuses, slot, a["name"].lower())
     return result
 
@@ -218,11 +228,14 @@ def check_availability(ctx: ToolContext, amenity: str, date: str, slot: str | No
 def _availability_summary(result: dict, statuses: list[dict], slot: str | None, name: str) -> str:
     free = [s["slot"] if result["amenity"] == "BADMINTON" else f"{s['slot']} {s['time']}"
             for s in statuses if s["status"] == "FREE"]
+    # A flat at its monthly clubhouse limit cannot book any slot that month, so free slots are not offered as options.
+    capped = "monthly_used" in result and result["monthly_used"] >= result["monthly_cap"]
     if slot:
         req = result["requested"]
         others = [f for f in free if not f.startswith(slot)]
         text = f"The {name} on {result['day']}, {req['slot']} {req['time']}, is {req['status']}."
-        text += f" Other free slots that day: {', '.join(others)}." if others else " No other free slots that day."
+        if not capped:
+            text += f" Other free slots that day: {', '.join(others)}." if others else " No other free slots that day."
     else:
         text = f"Free slots for the {name} on {result['day']}: {', '.join(free) if free else 'none'}."
     window = result["booking_window"]
@@ -231,6 +244,9 @@ def _availability_summary(result: dict, statuses: list[dict], slot: str | None, 
                  f"{fmt_day(window['opens_on'])}." if window.get("opens_on") else " This date is in the past.")
     if "monthly_used" in result:
         text += f" Clubhouse bookings for this flat that month: {result['monthly_used']} of {result['monthly_cap']}."
+    if capped:
+        text += (" The monthly limit is reached, so this flat cannot book any clubhouse slot that month, whichever "
+                 "slot is free. It can book again after cancelling one of those bookings, or for a later month.")
     return text
 
 
@@ -423,25 +439,28 @@ def raise_complaint(ctx: ToolContext, category: str, description: str, location:
 def _specs(categories: tuple) -> dict[str, ToolSpec]:
     amenity = Param(required=True, enum=AMENITIES)
     day = Param(required=True, pattern=ISO_DATE, description="YYYY-MM-DD")
+    slot = "MORNING|AFTERNOON|EVENING (clubhouse), NIGHT (guest room) or HH:00 (badminton)"
     specs = [
         ToolSpec("check_dues", "read", "unpaid maintenance bills, days overdue and whether paid bookings are blocked",
                  {}, check_dues),
         ToolSpec("check_availability", "read",
                  "slot status (FREE/TAKEN/YOURS/PAST), fee, booking window and monthly clubhouse usage",
-                 {"amenity": amenity, "date": day, "slot": Param()}, check_availability),
+                 {"amenity": amenity, "date": day, "slot": Param(description=slot)}, check_availability),
         ToolSpec("list_my_bookings", "read", "the resident's bookings with IDs and whether each can be cancelled",
                  {"status": Param(enum=("UPCOMING", "ALL", "CANCELLED")), "amenity": Param(enum=AMENITIES)},
                  list_my_bookings),
         ToolSpec("list_my_complaints", "read", "the resident's complaints with IDs and status",
                  {"status": Param(enum=("ALL", "OPEN", "RESOLVED"))}, list_my_complaints),
         ToolSpec("get_complaint_status", "read", "status, updates and next visit of one complaint",
-                 {"ticket_id": Param(required=True, pattern=r"C-\d{4}")}, get_complaint_status),
+                 {"ticket_id": Param(required=True, pattern=r"C-\d{4}", description="C-0000 (C, dash, 4 digits)")},
+                 get_complaint_status),
         ToolSpec("search_faq", "read", "society rules, timings and fees", {"query": Param(required=True)},
                  search_faq),
         ToolSpec("book_amenity", "change", "book one amenity slot",
-                 {"amenity": amenity, "date": day, "slot": Param(required=True)}, book_amenity),
+                 {"amenity": amenity, "date": day, "slot": Param(required=True, description=slot)}, book_amenity),
         ToolSpec("cancel_booking", "change", "cancel one of the resident's bookings",
-                 {"booking_id": Param(required=True, pattern=r"BK-\d{4}")}, cancel_booking),
+                 {"booking_id": Param(required=True, pattern=r"BK-\d{4}", description="BK-0000 (BK, dash, 4 digits)")},
+                 cancel_booking),
         ToolSpec("raise_complaint", "change", "register a complaint with the society office",
                  {"category": Param(required=True, enum=categories), "description": Param(required=True),
                   "location": Param()}, raise_complaint),
@@ -472,13 +491,15 @@ class ToolRegistry:
             raise ToolError("VALIDATION", "args must be a JSON object")
         unknown = set(args) - set(spec.params)
         if unknown:
-            raise ToolError("VALIDATION", f"unknown argument(s) for {name}: {sorted(unknown)}")
+            raise ToolError("VALIDATION", f"unknown argument(s) for {name}: {sorted(unknown)}. It takes: "
+                                          f"{spec.usage()}")
         clean = {}
         for pname, p in spec.params.items():
             value = args.get(pname)
             if value is None or (isinstance(value, str) and not value.strip()):
                 if p.required:
-                    raise ToolError("VALIDATION", f"missing required argument '{pname}' for {name}")
+                    raise ToolError("VALIDATION", f"missing required argument '{pname}' for {name}. It takes: "
+                                                  f"{spec.usage()}")
                 continue
             value = str(value).strip()
             if p.enum:
@@ -486,7 +507,8 @@ class ToolRegistry:
                 if value not in p.enum:
                     raise ToolError("VALIDATION", f"{pname} must be one of {list(p.enum)}")
             if p.pattern and not re.fullmatch(p.pattern, value):
-                raise ToolError("VALIDATION", f"{pname} has an invalid format: '{value}'")
+                raise ToolError("VALIDATION", f"{pname} has an invalid format: '{value}'" +
+                                (f" (expected {p.description})" if p.description else ""))
             clean[pname] = value
         return clean
 

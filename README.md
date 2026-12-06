@@ -10,17 +10,18 @@ ServiceMate is a chat assistant for the helpdesk of a housing society. Everythin
 | Path | What it holds |
 |---|---|
 | `servicemate/` | The assistant, one module per architecture component (see [Task 1 design](docs/task1_design.md)) |
-| `prompts/` | System prompt and the prompts for the understand, plan and respond steps (the ones the system uses) |
-| `prompts/v1/` | The Task 1 versions of the four prompts, kept for the Task 2 comparisons |
+| `prompts/` | System prompt and the prompts for the understand, plan and respond steps (the ones the system uses), and the plan-once baseline's planner prompt (Task 3) |
+| `prompts/v1/` | The Task 1 versions of the four prompts, kept for the Task 2 comparisons (the planner prompt there is also the one Task 2 used, before Task 3 changed it) |
 | `prompts/variants/` | The understand-step prompts compared in Task 2(b): zero-shot, few-shot, few-shot + step-by-step |
 | `scripts/run_case.py` | Runs test cases from the frozen test set and logs every step |
 | `scripts/lifecycle_report.py` | Builds the lifecycle and pattern tables from a log |
 | `scripts/task2_nlu_eval.py` | Task 2: runs the understand step on all 146 labelled turns and scores it |
 | `scripts/task2_replay.py` | Task 2: replays logged planner and responder calls with another system prompt or other settings |
 | `scripts/task2_report.py` | Task 2: builds every Task 2 table from the logs |
-| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow |
+| `scripts/task3_report.py` | Task 3: judges every logged case against its test case and builds every Task 3 table |
+| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, and `task3_scenarios.json`, three extra Task 3 cases |
 | `test-data/` | Test plan, seed database, business rules, FAQ, fault profiles, test cases and their validator |
-| `docs/` | Report sections and figures |
+| `docs/` | Report sections and figures, and `task3_must_include.json` (the Task 3 hand check the report reads) |
 | `logs/` | JSONL logs of the reported runs (unedited) |
 | `runtime/` | Society database, memory and conversation state. Created on first run and not committed. |
 
@@ -53,7 +54,8 @@ python scripts/lifecycle_report.py --log logs/dev_runs.jsonl --lifecycle MS-01 -
 python -m pytest tests -q
 python test-data/tests/validate_test_data.py --log logs/task1_runs.jsonl
 
-# Re-render the architecture diagram (needs Node.js)
+# Re-render the architecture diagram (needs Node.js; if puppeteer cannot find its Chrome, add -p with a
+# puppeteer config whose "executablePath" is a local Chrome or Edge)
 npx -y @mermaid-js/mermaid-cli -i docs/figures/architecture.mmd -o docs/figures/architecture.png -b white -s 2
 ```
 
@@ -81,5 +83,26 @@ python scripts/task2_report.py --out docs/task2_evidence.md
 ```
 
 The complete list of commands, with the settings of each run, is in the Reproduce section of the [Task 2 write-up](docs/task2_prompting.md#reproduce). The scripts skip turns that are already in their log, so an interrupted run can be restarted with the same command.
+
+## Task 3 experiments
+
+The [Task 3 write-up](docs/task3_tools_react.md) explains the tools, the ReAct loop, the plan-once baseline (`--agent baseline`, [`servicemate/baseline.py`](servicemate/baseline.py)) and the failure handling; every table comes from [`docs/task3_evidence.md`](docs/task3_evidence.md), which `scripts/task3_report.py` builds from these logs. `run_case.py` logs the database diff of every case (`case_start`/`case_end`), and [`servicemate/case_eval.py`](servicemate/case_eval.py) checks each case run against its test case (test plan section 6).
+
+| Log | What produced it |
+|---|---|
+| `logs/task3_before_runs.jsonl` | The Task 2 code on the 11 multi-step cases under P1, before the Task 3 changes |
+| `logs/task3_react_runs.jsonl`, `logs/task3_baseline_runs.jsonl` | The ReAct agent and the plan-once baseline on the same cases and X3-03, under P1 |
+| `logs/task3_failure_runs.jsonl`, `logs/task3_safety_runs.jsonl`, `logs/task3_scenario_runs.jsonl` | The FT cases (scripted faults), the safety cases (P1) and the move scenarios X3-01 and X3-02 |
+| `logs/task3_fix_check_runs.jsonl`, `logs/task3_fix_check_baseline_runs.jsonl` | The cases that the two fixes made after the main runs can reach (X3-03, MS-06, BR-02), run again with the fixed code |
+
+The one judgment made by hand, whether the replies of the multi-step cases contain their `must_include` facts, is recorded in [`docs/task3_must_include.json`](docs/task3_must_include.json); the report checks every entry against the logged runs.
+
+```bash
+python scripts/run_case.py MS-01 MS-04 --agent baseline --profile P1_random --log logs/dev_runs.jsonl
+python scripts/run_case.py X3-01 --cases-file tests/task3_scenarios.json --log logs/dev_runs.jsonl
+python scripts/task3_report.py --out docs/task3_evidence.md
+```
+
+The exact commands of the reported runs are in the Reproduce section of the [Task 3 write-up](docs/task3_tools_react.md#reproduce).
 
 Residents R001 to R006 and their test roles are listed in the [test plan](test-data/docs/test_plan.md).

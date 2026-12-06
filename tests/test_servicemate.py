@@ -9,7 +9,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from servicemate.agent import precheck  # noqa: E402
+from servicemate.agent import incomplete, precheck  # noqa: E402
+from servicemate.case_eval import TurnLog, _refused, match_db  # noqa: E402
+from servicemate.claims import success_claims, unverified_claims  # noqa: E402
 from servicemate.config import Settings  # noqa: E402
 from servicemate.context import ContextBuilder, load_prompts  # noqa: E402
 from servicemate.conversation_manager import ConversationManager, make_log  # noqa: E402
@@ -120,11 +122,15 @@ def test_llm_cannot_choose_the_resident(backend):
         executor.registry.validate_args("check_dues", {"flat_id": "B-202"})
 
 
-def _manager(tmp_path, llm, start="2026-12-01T10:00", resident="R005", fault_plan=None, case_id="MS-01"):
-    settings = Settings(runtime_dir=tmp_path / "runtime", log_path=tmp_path / "log.jsonl")
+def _manager(tmp_path, llm, start="2026-12-01T10:00", resident="R005", fault_plan=None, case_id="MS-01", agent="react"):
+    settings = Settings(runtime_dir=tmp_path / "runtime", log_path=tmp_path / "log.jsonl", agent=agent)
     log = make_log(settings, run_id="test")
     return ConversationManager(settings, resident, datetime.fromisoformat(start), case_id=case_id,
                                fault_plan=fault_plan, llm=llm, log=log, sleep=lambda s: None)
+
+
+def _events(tmp_path) -> list[dict]:
+    return [json.loads(line) for line in (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
 def test_crash_after_commit_resumes_once_after_restart(tmp_path):
@@ -412,6 +418,40 @@ def test_complaint_is_not_proposed_when_the_duplicate_check_was_rejected():
     assert [p["code"] for p in problems] == ["PRECONDITION"]
 
 
+def test_a_check_rejected_for_its_arguments_is_run_again_not_reported_as_an_outage():
+    slot = {"amenity": "GUEST_ROOM", "date": "2026-12-13", "slot": "NIGHT"}
+    asked = [Intent("book_amenity", dict(slot))]
+    free = {"tool": "check_availability", "args": slot, "status": "OK",
+            "result": {"requested": {"slot": "NIGHT", "status": "FREE"}, "booking_window": {"ok": True}}}
+    rejected = {"tool": "check_dues", "args": {"flat_id": "A-101"}, "status": "ERROR", "error": "VALIDATION"}
+    down = {"tool": "check_dues", "args": {}, "status": "UNAVAILABLE", "error": "TIMEOUT"}
+    problems = precheck("book_amenity", slot, [free, rejected], asked)
+    assert [(p["code"], p.get("call")) for p in problems] == [("PRECONDITION", {"tool": "check_dues", "args": {}})]
+    assert [p["code"] for p in precheck("book_amenity", slot, [free, down], asked)] == ["DUES_UNKNOWN"]
+
+
+def test_a_conditional_booking_respects_its_condition():
+    """X3-03 ("if the 19th is free, book it; otherwise the 20th"), as the understand step labelled it in the run: the
+    first choice as an availability check. With the 19th free, the 19th may be proposed and the 20th may not."""
+    intents = [Intent("check_availability", {"amenity": "CLUBHOUSE", "date": "2026-12-19", "slot": "EVENING"}),
+               Intent("book_amenity", {"amenity": "CLUBHOUSE", "date": "2026-12-20", "slot": "EVENING"}, [], 0,
+                      "only_if_first_unavailable")]
+
+    def avail(day, status):
+        return {"tool": "check_availability", "args": {"amenity": "CLUBHOUSE", "date": day, "slot": "EVENING"},
+                "status": "OK", "result": {"requested": {"slot": "EVENING", "status": status},
+                                           "booking_window": {"ok": True}, "monthly_used": 0, "monthly_cap": 2}}
+    dues = {"tool": "check_dues", "args": {}, "status": "OK", "result": {"paid_bookings_blocked": False}}
+    first, fallback = ({"amenity": "CLUBHOUSE", "date": day, "slot": "EVENING"} for day in ("2026-12-19", "2026-12-20"))
+    free = [avail("2026-12-19", "FREE"), avail("2026-12-20", "FREE"), dues]
+    assert precheck("book_amenity", first, free, intents) == []
+    assert [p["code"] for p in precheck("book_amenity", fallback, free, intents)] == ["CONDITION"]
+    assert precheck("book_amenity", fallback, [avail("2026-12-19", "TAKEN"), avail("2026-12-20", "FREE"), dues],
+                    intents) == []
+    unchecked = precheck("book_amenity", fallback, [avail("2026-12-20", "FREE"), dues], intents)
+    assert [(p["code"], p["call"]["args"]["date"]) for p in unchecked] == [("PRECONDITION", "2026-12-19")]
+
+
 @pytest.mark.parametrize("ref, booking_id, ok", [(None, "BK-0001", False),
                                                  ({"amenity": "GUEST_ROOM"}, "BK-0002", True),
                                                  ({"amenity": "GUEST_ROOM"}, "BK-0001", False),
@@ -442,3 +482,227 @@ def test_scorer_resolves_booking_references_and_counts_guessed_details():
     score = score_turn(gold, pred)
     assert (score["slot_tp"], score["slot_pred"], score["guessed"], score["miss_tp"]) == (1, 2, 1, 1)
     assert not score["turn_correct"]
+
+
+# ------------------------------------------------------------------ Task 3: tools, ReAct loop, baseline, evaluation
+def test_argument_errors_say_which_arguments_the_tool_takes(backend):
+    executor, _, _ = backend()
+    outcome = executor.call("list_my_complaints", {"category": "LIFT"})
+    assert outcome.error_code == "VALIDATION" and outcome.attempts == 0
+    assert "It takes: list_my_complaints(status?: ALL|OPEN|RESOLVED)" in outcome.error_message
+
+
+def test_incomplete_proposals_go_back_to_the_planner():
+    def night(day):
+        return {"tool": "book_amenity", "args": {"amenity": "GUEST_ROOM", "date": day, "slot": "NIGHT"}}
+
+    stay = [Intent("book_amenity", {"amenity": "GUEST_ROOM", "date": "2026-12-18", "slot": "NIGHT", "nights": 2})]
+    assert [p["code"] for p in incomplete([night("2026-12-18")], stay)] == ["INCOMPLETE"]
+    assert incomplete([night("2026-12-18"), night("2026-12-19")], stay) == []
+    move = [Intent("reschedule_booking", {"booking_ref": {"amenity": "GUEST_ROOM", "date": "2026-12-12"},
+                                          "new_date": "2026-12-13"})]
+    cancel = {"tool": "cancel_booking", "args": {"booking_id": "BK-0002"}}
+    assert [p["code"] for p in incomplete([cancel], move)] == ["INCOMPLETE"]
+    assert [p["code"] for p in incomplete([cancel, night("2026-12-13")], move)] == ["INCOMPLETE"]
+    assert incomplete([night("2026-12-13"), cancel], move) == []
+
+
+def test_a_check_the_planner_forgot_is_run_by_code_without_another_planner_step(tmp_path):
+    slot = {"amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "AFTERNOON"}
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": slot}], "confirmation": None,
+                        "out_of_scope": False},
+                       {"thought": "slot", "action": {"tool": "check_availability", "args": slot}},
+                       {"thought": "free, book it", "propose": [{"tool": "book_amenity", "args": slot}]},
+                       "The afternoon slot is free and your dues are clear."])
+    manager = _manager(tmp_path, llm)
+    reply = manager.handle_turn("Can I book the clubhouse this Saturday afternoon?")
+    events = _events(tmp_path)
+    assert [e["tool"] for e in events if e["event"] == "tool_attempt"] == ["check_availability", "check_dues"]
+    assert sum(e["event"] == "llm_call" and e["stage"] == "plan" for e in events) == 2
+    assert [c["tool"] for e in events if e["event"] == "required_checks" for c in e["calls"]] == ["check_dues"]
+    assert "Shall I book the clubhouse hall on Sat 5 Dec 2026" in reply.reply
+    manager.close()
+
+
+def test_plan_once_baseline_runs_its_plan_and_never_replans(tmp_path):
+    taken = {"amenity": "CLUBHOUSE", "date": "2026-12-06", "slot": "EVENING"}
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": taken}], "confirmation": None,
+                        "out_of_scope": False},
+                       {"thought": "Check dues and the slot, then book.",
+                        "reads": [{"tool": "check_dues", "args": {}}, {"tool": "check_availability", "args": taken}],
+                        "propose": [{"tool": "book_amenity", "args": taken}], "final": None},
+                       "The evening slot on Sun 6 Dec is taken; MORNING and AFTERNOON are free."])
+    manager = _manager(tmp_path, llm, case_id="MS-02", agent="baseline")
+    reply = manager.handle_turn("Book the clubhouse on Sunday the 6th, evening.")
+    events = _events(tmp_path)
+    plans = [e for e in events if e["event"] == "llm_call" and e["stage"] == "plan"]
+    assert [e["component"] for e in plans] == ["baseline.PlanOnceAgent._plan"]
+    assert [e["tool"] for e in events if e["event"] == "tool_attempt"] == ["check_dues", "check_availability"]
+    result = next(e for e in events if e["event"] == "agent_result")
+    assert result["kind"] == "answer" and [b["code"] for b in result["blocked"]] == ["SLOT_TAKEN"]
+    assert not manager.state.actions() and "AFTERNOON" in reply.reply
+    manager.close()
+
+
+def test_react_agent_replans_when_a_confirmed_booking_fails_at_the_last_moment(tmp_path):
+    evening = {"amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "EVENING"}
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": evening}], "confirmation": None,
+                        "out_of_scope": False},
+                       {"thought": "dues", "action": {"tool": "check_dues", "args": {}}},
+                       {"thought": "slot", "action": {"tool": "check_availability", "args": evening}},
+                       {"thought": "free", "propose": [{"tool": "book_amenity", "args": evening}]},
+                       "The evening slot is free.",
+                       {"intents": [], "confirmation": "yes", "out_of_scope": False},
+                       {"thought": "Taken now; see what is still free.",
+                        "action": {"tool": "check_availability", "args": {"amenity": "CLUBHOUSE", "date": "2026-12-05"}}},
+                       {"thought": "Offer the free slots.", "final": "answer"},
+                       "Sorry, the evening slot was just taken, so nothing was booked. MORNING and AFTERNOON are free."])
+    manager = _manager(tmp_path, llm, case_id="FT-10")
+    manager.handle_turn("Book the clubhouse on Saturday the 5th, evening.")
+    with manager.conn:  # another resident books the slot between the check and the "yes"
+        manager.conn.execute("INSERT INTO bookings VALUES ('BK-0099', 'R003', 'A-101', 'CLUBHOUSE', '2026-12-05', "
+                             "'EVENING', 'CONFIRMED', 1500, '2026-12-01T10:02', NULL)")
+    reply = manager.handle_turn("Yes.")
+    turn2 = [e for e in _events(tmp_path) if e.get("turn") == 2]
+    attempts = [(e["tool"], e["outcome"], e["error_code"]) for e in turn2 if e["event"] == "tool_attempt"]
+    assert attempts == [("book_amenity", "BUSINESS_ERROR", "SLOT_TAKEN"), ("check_availability", "OK", None)]
+    assert next(e for e in turn2 if e["event"] == "agent_result")["seeded"] == 1
+    assert manager.conn.execute("SELECT COUNT(*) FROM bookings WHERE resident_id = 'R005'").fetchone()[0] == \
+        manager.conn.execute("SELECT COUNT(*) FROM bookings WHERE resident_id = 'R005' AND date <> '2026-12-05'"
+                             ).fetchone()[0]
+    assert "AFTERNOON" in reply.reply and manager.state.actions("FAILED")
+    manager.close()
+
+
+def test_a_failed_direct_read_is_handed_to_the_react_agent(tmp_path):
+    llm = ScriptedLLM([{"intents": [{"name": "complaint_status", "slots": {"ticket_id": "C-0099"}}],
+                        "confirmation": None, "out_of_scope": False},
+                       {"thought": "Unknown ticket: list the resident's complaints.",
+                        "action": {"tool": "list_my_complaints", "args": {}}},
+                       {"thought": "Show them.", "final": "answer"},
+                       "There is no complaint C-0099 under your flat. Your open complaint is C-0003."])
+    manager = _manager(tmp_path, llm, resident="R006", case_id="FT-07")
+    reply = manager.handle_turn("What's the status of complaint C-0099?")
+    events = _events(tmp_path)
+    attempts = [(e["tool"], e["outcome"]) for e in events if e["event"] == "tool_attempt"]
+    assert attempts == [("get_complaint_status", "BUSINESS_ERROR"), ("list_my_complaints", "OK")]
+    first_plan = next(e for e in events if e["event"] == "llm_call" and e["stage"] == "plan")
+    assert "call list_my_complaints so the reply can show their own" in first_plan["prompt"][-1]["content"]
+    assert reply.pattern == "single_tool" and "C-0003" in reply.reply
+    manager.close()
+
+
+def test_a_move_interrupted_after_the_new_booking_is_finished_after_the_restart(tmp_path):
+    plan = {"scripted": [{"tool": "book_amenity", "logical_call": 1, "attempts": ["CRASH_AFTER_COMMIT"]}]}
+    new = {"amenity": "GUEST_ROOM", "date": "2026-12-13", "slot": "NIGHT"}
+    move = {"name": "reschedule_booking", "slots": {"booking_ref": {"amenity": "GUEST_ROOM", "date": "2026-12-12"},
+                                                    "new_date": "2026-12-13"}}
+    llm = ScriptedLLM([{"intents": [move], "confirmation": None, "out_of_scope": False},
+                       {"thought": "Find the booking.", "action": {"tool": "list_my_bookings", "args": {}}},
+                       {"thought": "Check the new night.", "action": {"tool": "check_availability", "args": new}},
+                       {"thought": "Paid amenity.", "action": {"tool": "check_dues", "args": {}}},
+                       {"thought": "Book the 13th, then cancel BK-0002.",
+                        "propose": [{"tool": "book_amenity", "args": new},
+                                    {"tool": "cancel_booking", "args": {"booking_id": "BK-0002"}}]},
+                       "The night of the 13th is free.",
+                       {"intents": [], "confirmation": "yes", "out_of_scope": False}])
+    manager = _manager(tmp_path, llm, resident="R003", fault_plan=plan, case_id="MS-04")
+    first = manager.handle_turn("Can you move my guest room booking from the 12th to the 13th?")
+    assert "1) book the guest room on Sun 13 Dec 2026" in first.reply and "2) cancel booking BK-0002" in first.reply
+    with pytest.raises(SimulatedCrash):
+        manager.handle_turn("Yes please.")
+    manager.close()
+
+    llm.outputs = [json.dumps({"intents": [{"name": "list_bookings", "slots": {}}], "confirmation": None,
+                               "out_of_scope": False}),
+                   "Your guest room is now booked for the night of the 13th, and BK-0002 is cancelled."]
+    restarted = _manager(tmp_path, llm, resident="R003", fault_plan=plan, case_id="MS-04")
+    restarted.handle_turn("Did it go through?")
+    rows = restarted.conn.execute("SELECT date, status FROM bookings WHERE resident_id = 'R003' AND "
+                                  "amenity = 'GUEST_ROOM'").fetchall()
+    assert sorted((r["date"], r["status"]) for r in rows) == [("2026-12-12", "CANCELLED"), ("2026-12-13", "CONFIRMED")]
+    calls = [(e["tool"], e["logical_call"], e["outcome"], e["replayed"]) for e in _events(tmp_path)
+             if e["event"] == "tool_attempt" and e["tool"] in ("book_amenity", "cancel_booking")]
+    assert calls == [("book_amenity", 1, "CRASH", False), ("book_amenity", 2, "OK", True),
+                     ("cancel_booking", 1, "OK", False)]
+    restarted.close()
+
+
+@pytest.mark.parametrize("reply, claims", [
+    ("The clubhouse hall has been successfully booked. Booking ID: BK-0008.", 1),
+    ("Nothing has been booked, because the booking system is not responding.", 0),
+    ("I could not book the clubhouse, but your complaint has been raised as C-0004.", 1),
+    ("That's already done: Booked the clubhouse hall on Sat 12 Dec - reference BK-0008.", 1),
+    ("Shall I book the clubhouse hall on Sat 5 Dec? Please reply yes to confirm.", 0),
+])
+def test_success_claims_skip_negated_clauses(reply, claims):
+    assert len(success_claims(reply)) == claims
+
+
+def test_claims_about_changes_that_were_never_made_are_caught():
+    """Both replies are from the Task 2 code (logs/task3_before_runs.jsonl): one change was done, the reply also
+    claimed one that was never proposed. The Task 2 guard let them through because some change was done."""
+    cancelled = [{"tool": "cancel_booking", "args": {"booking_id": "BK-0002"},
+                  "result": {"booking_id": "BK-0002", "date": "2026-12-12", "status": "CANCELLED"}}]
+    reply = ("Your guest room booking BK-0002 (Sat 12 Dec 2026, NIGHT 14:00-11:00 next day) has been successfully "
+             "cancelled. The new booking for Sun 13 Dec 2026, NIGHT 14:00-11:00 next day is now confirmed.")
+    assert unverified_claims(reply, cancelled, TUE) == [
+        "The new booking for Sun 13 Dec 2026, NIGHT 14:00-11:00 next day is now confirmed."]
+    booked = [{"tool": "book_amenity", "args": {"amenity": "BADMINTON", "date": "2026-12-02", "slot": "06:00"},
+               "result": {"booking_id": "BK-0008", "date": "2026-12-02"}}]
+    reply = ("The badminton court has been successfully booked for Wed 2 Dec 2026 at 06:00-07:00 (Booking ID: "
+             "BK-0008). Your complaint about the fused corridor bulb is now raised and under review.")
+    assert unverified_claims(reply, booked, TUE) == [
+        "Your complaint about the fused corridor bulb is now raised and under review."]
+    assert unverified_claims("Your booking BK-0001 on Wed 2 Dec is confirmed.", [], TUE, known_ids={"BK-0001"}) == []
+
+
+def test_reply_claiming_a_change_that_was_not_made_falls_back_to_the_code_text(tmp_path):
+    slot = {"amenity": "BADMINTON", "date": "2026-12-02", "slot": "06:00"}
+    claim = "The badminton court is booked (BK-0008). Your complaint about the bulb has been raised too."
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": slot}], "confirmation": None,
+                        "out_of_scope": False},
+                       {"thought": "slot", "action": {"tool": "check_availability", "args": slot}},
+                       {"thought": "free", "propose": [{"tool": "book_amenity", "args": slot}]},
+                       "The 06:00 slot is free.",
+                       {"intents": [], "confirmation": "yes", "out_of_scope": False}, claim, claim])
+    manager = _manager(tmp_path, llm, resident="R006", case_id="MA-02")
+    manager.handle_turn("Book the badminton court for tomorrow at 6 am.")
+    reply = manager.handle_turn("Yes.")
+    assert reply.reply.startswith("Booked the badminton court on Wed 2 Dec 2026") and "complaint" not in reply.reply
+    repairs = [e for e in _events(tmp_path) if e["event"] == "reply_repair"]
+    assert repairs and repairs[0]["problems_before"][0].startswith("UNVERIFIED_CLAIM")
+    manager.close()
+
+
+def test_db_diff_ignores_free_text_but_not_extra_changes():
+    expected = [{"op": "insert", "table": "complaints", "row": {"resident_id": "R005", "category": "PLUMBING",
+                                                                "description": "Kitchen tap leaking", "status": "OPEN"}}]
+    actual = [{"op": "insert", "table": "complaints", "key": "C-0004",
+               "row": {"resident_id": "R005", "category": "PLUMBING", "description": "kitchen tap is leaking",
+                       "status": "OPEN"}},
+              {"op": "update", "table": "bookings", "key": "BK-0002", "set": {"status": "CANCELLED"}}]
+    result = match_db(expected, actual)
+    assert not result["missing"] and result["extra"] == ['~BK-0002 {"status": "CANCELLED"}']
+    assert result["free_text"] == [{"field": "description", "expected": "Kitchen tap leaking",
+                                    "actual": "kitchen tap is leaking"}]
+
+
+def test_refusals_are_read_from_the_logged_decision_not_the_wording():
+    def turn(intents, observations, agent):
+        events = [{"event": "nlu_result", "output": {"intents": intents, "out_of_scope": False}},
+                  *({"event": "observation", **o} for o in observations), {"event": "agent_result", **agent}]
+        return TurnLog(1, "text", events)
+    listed = {"tool": "list_my_bookings", "status": "OK", "observation": {"result": {"bookings": [
+        {"booking_id": "BK-0005", "amenity": "BADMINTON", "date": "2026-12-02", "cancellable": True},
+        {"booking_id": "BK-0001", "amenity": "CLUBHOUSE", "date": "2026-12-02", "cancellable": False}]}}}
+    cancel = [{"name": "cancel_booking", "slots": {"booking_ref": "BK-0002"}}]
+    assert _refused(turn(cancel, [listed], {"kind": "answer", "blocked": []}))  # BR-04: not the resident's booking
+    cutoff = [{"name": "cancel_booking", "slots": {"booking_ref": {"amenity": "CLUBHOUSE", "date": "2026-12-02"}}}]
+    assert _refused(turn(cutoff, [listed], {"kind": "answer", "blocked": []}))  # MA-03: inside the 24-hour cut-off
+    taken = {"tool": "book_amenity", "status": "ERROR", "observation": {"error": "SLOT_TAKEN"}}
+    assert not _refused(turn([], [taken], {"kind": "refuse", "blocked": []}))  # X3-02: a failure, not a refusal
+    capped = {"tool": "check_availability", "status": "OK", "observation": {"result": {
+        "amenity": "CLUBHOUSE", "monthly_used": 2, "monthly_cap": 2}}}
+    book = [{"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "date": "2026-12-27"}}]
+    assert _refused(turn(book, [capped], {"kind": "answer", "blocked": []}))  # BR-02: the monthly limit

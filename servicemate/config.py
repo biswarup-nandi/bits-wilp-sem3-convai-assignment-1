@@ -43,10 +43,14 @@ class Settings:
     temperature_respond: float = 0.0
     max_tokens_nlu: int = 220
     max_tokens_plan: int = 200
+    max_tokens_plan_once: int = 400
     max_tokens_respond: int = 160
     respond_repair_attempts: int = 1
 
-    max_agent_steps: int = 6
+    max_agent_steps: int = 8
+    # "react": the ReAct loop (agent.ReActAgent); "baseline": plan once and execute without re-planning
+    # (baseline.PlanOnceAgent), used for the Task 3(c) comparison.
+    agent: str = "react"
     history_window_messages: int = 6
     context_budget_tokens: int = 6000
     reply_reserve_tokens: int = 400

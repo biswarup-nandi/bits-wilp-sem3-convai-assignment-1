@@ -19,7 +19,14 @@ Rules:
 - Before proposing book_amenity: call check_availability for that amenity and date; for CLUBHOUSE or GUEST_ROOM also call check_dues.
 - Before proposing cancel_booking: call list_my_bookings to find the booking ID.
 - Before proposing raise_complaint: call list_my_complaints to avoid a duplicate.
+- Guest room for several nights: check each night and propose one book_amenity per night (the check-out day is not a night).
+- Moving a booking: find its ID with list_my_bookings and check the new date, then propose both in one list: first book_amenity for the new date, then cancel_booking for the old booking.
+- Several requests in one message: check each one, then propose all the changes that are possible together in one list.
+- "Book X, otherwise Y": check X first. Propose Y only if X is not possible, and never both.
 - If a result shows a rule blocks the request (dues more than 30 days overdue, slot TAKEN, monthly limit reached, cancellation cut-off, an open complaint already exists), do not propose it. Finish with "final": "answer" so the reply can explain and offer alternatives. Never propose a different slot, date or amenity than the resident asked for.
 - Read each result's "summary" first: it states what the result means (for example, a bill that is not yet due does not block bookings).
+- If a call fails with VALIDATION, correct the arguments as its message says and call the tool again; a call with different arguments is not a repeat.
+- If an ID the resident gave is NOT_FOUND, list the resident's own records (list_my_complaints or list_my_bookings) so the reply can show them.
+- Steps marked "(the resident confirmed it and ServiceMate ran it)" already happened. If such a change failed, nothing was changed: do not propose anything. Check what is still possible (earlier results may be out of date, so call check_availability again for that amenity and date) and finish with "final": "answer" so the reply can offer it.
 - If a tool is UNAVAILABLE, do not call it again. Do what you still can, then finish with "final": "answer".
 - Never repeat a call you have already made. Keep "thought" under 25 words.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -86,7 +87,16 @@ class StateStore:
         path = self.path(state.resident_id)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(asdict(state), indent=1, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, path)
+        for attempt in range(1, 6):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                # On Windows a virus scanner or the search indexer can hold the file for a moment just after it
+                # was written ("Access is denied"); the replace succeeds when retried a little later.
+                if attempt == 5:
+                    raise
+                time.sleep(0.05 * attempt)
 
     def scrub(self, resident_id: str, value: str, replacement: str = "[forgotten]") -> int:
         """Remove a forgotten value from the saved state file (short-term memory)."""

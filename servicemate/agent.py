@@ -5,8 +5,16 @@ calls, or a final decision. Code, not the LLM, enforces the safety rules:
   * change tools are never executed here; they become proposals the resident must confirm;
   * a proposal is rejected unless it matches what the resident asked for and the checks it needs ran and allow
     it (availability, dues, the resident's own booking list, duplicate complaints, circuit breaker);
-  * a repeated identical call is not executed again; the earlier observation is returned instead;
-  * stopping rules: final decision, proposal accepted, max steps, or the same repeat/rejection twice.
+  * a proposal that would do only part of the request goes back to the planner (incomplete(): every night of a
+    stay; a move books the new slot first and then cancels the old one, never a cancellation alone);
+  * a proposal that only lacks a mandatory check (availability, dues, the booking or complaint list) gets it from
+    code (required_checks()), instead of a planner step being spent on it;
+  * a repeated identical call is not executed again; the earlier observation is returned instead.
+Adapting to errors: every error, unavailable tool or rejected proposal is an observation for the next step. The
+loop can also start from results ServiceMate already has (run(seed=...)): a confirmed change that failed at the
+last moment, or a direct read that returned an error.
+Stopping rules: a final decision; a proposal that passes the checks; max_agent_steps planner calls; the same
+repeated call or the same rejected proposal a second time.
 """
 from __future__ import annotations
 
@@ -20,7 +28,7 @@ from .nlu import extract_json
 from .tools import ToolError
 
 PAID = ("CLUBHOUSE", "GUEST_ROOM")
-INTERNAL_CODES = ("PRECONDITION", "NOT_REQUESTED", "INVALID")
+INTERNAL_CODES = ("PRECONDITION", "NOT_REQUESTED", "INVALID", "INCOMPLETE", "CONDITION")
 
 
 @dataclass
@@ -119,12 +127,53 @@ def requested(tool: str, args: dict, intents: list) -> bool:
             if i.name == "reschedule_booking" and s.get("new_date") in (None, args["date"]) and \
                     s.get("new_slot") in (None, args["slot"]):
                 return True
-        return False
+        # "If X is free, book it; otherwise Y": the understand step may label X as an availability check that the
+        # conditional booking of Y depends on. X is then a booking request too.
+        return any(i.name == "check_availability" and _same_slot(i.slots, args) for i in first_choices(intents))
     if tool == "cancel_booking":
         return any(i.name in ("cancel_booking", "reschedule_booking") for i in intents)
     if tool == "raise_complaint":
         return any(i.name == "raise_complaint" for i in intents)
     return False
+
+
+def _same_slot(slots: dict, args: dict) -> bool:
+    return slots.get("date") == args.get("date") and slots.get("amenity") in (None, args.get("amenity")) and \
+        slots.get("slot") in (None, args.get("slot"))
+
+
+def _first_choice(intents: list, index: int):
+    """The intent a conditional intent depends on (the resident's first choice): depends_on, else the one before."""
+    k = intents[index].depends_on if isinstance(intents[index].depends_on, int) else index - 1
+    return intents[k] if 0 <= k < len(intents) and k != index else None
+
+
+def first_choices(intents: list) -> list:
+    return [f for n, i in enumerate(intents) if i.condition == "only_if_first_unavailable"
+            for f in [_first_choice(intents, n)] if f is not None]
+
+
+def condition_problems(args: dict, results: list[dict], intents: list) -> list[dict]:
+    """A booking the resident wants only if their first choice is not available may be proposed only after the
+    first choice was checked and found not free (MS-06, X3-03)."""
+    problems = []
+    for n, i in enumerate(intents):
+        first = _first_choice(intents, n) if i.condition == "only_if_first_unavailable" else None
+        if first is None or i.name != "book_amenity" or not _same_slot(i.slots, args) or not first.slots.get("date"):
+            continue
+        want = {"amenity": first.slots.get("amenity") or args["amenity"], "date": first.slots["date"],
+                "slot": first.slots.get("slot") or args["slot"]}
+        avail = latest(results, "check_availability", amenity=want["amenity"], date=want["date"])
+        if avail is None or avail["status"] == "ERROR":
+            problems.append({"code": "PRECONDITION", "message": f"the resident wants this only if {want['slot']} on "
+                             f"{want['date']} is not available: check that first",
+                             "call": {"tool": "check_availability", "args": want}})
+        elif avail["status"] == "OK" and slot_status(avail["result"], want["slot"]) == "FREE" and \
+                avail["result"]["booking_window"]["ok"]:
+            problems.append({"code": "CONDITION", "message": f"the resident wants {args['date']} only if their first "
+                             f"choice is not available, and {want['slot']} on {fmt_day(want['date'])} is FREE: "
+                             f"propose book_amenity {json.dumps(want)} instead"})
+    return problems
 
 
 def matches_reference(booking: dict, intents: list, bookings: list[dict]) -> bool:
@@ -145,25 +194,74 @@ def matches_reference(booking: dict, intents: list, bookings: list[dict]) -> boo
     return False
 
 
+def incomplete(proposals: list[dict], intents: list) -> list[dict]:
+    """Proposals that would do only part of what the resident asked go back to the planner:
+    * a guest-room stay of several nights needs one booking per night (else a shorter stay would be confirmed);
+    * a move needs the new booking first and then the cancellation of the old one. A cancellation alone would
+      leave the resident with no booking; a new booking alone would leave them with two."""
+    def problem(message):
+        return {"code": "INCOMPLETE", "message": message}
+
+    problems = []
+    booked = {p["args"]["date"] for p in proposals if p["tool"] == "book_amenity" and
+              p["args"].get("amenity") == "GUEST_ROOM"}
+    for i in intents:
+        s = i.slots
+        if i.name != "book_amenity" or s.get("amenity") != "GUEST_ROOM" or not s.get("date"):
+            continue
+        try:
+            nights = int(s.get("nights") or 1)
+            first = date.fromisoformat(s["date"])
+        except (TypeError, ValueError):
+            continue
+        dates = [(first + timedelta(days=k)).isoformat() for k in range(nights)]
+        missing = [d for d in dates if d not in booked]
+        if nights > 1 and missing and len(missing) < nights:
+            problems.append(problem(f"the resident asked for {nights} nights ({', '.join(dates)}); check availability "
+                                    f"for each night and propose one book_amenity per night in the same proposal "
+                                    f"(missing: {', '.join(missing)})"))
+    if any(i.name == "reschedule_booking" for i in intents):
+        tools = [p["tool"] for p in proposals]
+        books = [k for k, t in enumerate(tools) if t == "book_amenity"]
+        cancels = [k for k, t in enumerate(tools) if t == "cancel_booking"]
+        if cancels and not books:
+            problems.append(problem("a move needs the new booking too: check availability (and dues for a paid "
+                                    "amenity) for the new date, then propose book_amenity first and cancel_booking "
+                                    "second. If the new slot cannot be booked, do not cancel: finish with final "
+                                    "answer"))
+        elif books and not cancels:
+            problems.append(problem("a move also cancels the old booking: propose cancel_booking for it after the "
+                                    "new booking. If the old booking cannot be cancelled, finish with final answer "
+                                    "and ask whether to keep both"))
+        elif books and cancels and min(cancels) < max(books):
+            problems.append(problem("propose the new booking first and the cancellation second, so the resident is "
+                                    "never left without a booking"))
+    return problems
+
+
 def precheck(tool: str, args: dict, results: list[dict], intents: list,
              unavailable: set[str] = frozenset()) -> list[dict]:
     """Why a proposed change must not be put to the resident (empty list = OK to ask for confirmation).
-    PRECONDITION and NOT_REQUESTED are instructions for the planner; the other codes are facts for the reply."""
-    def problem(code, message):
-        return {"code": code, "message": message}
+    PRECONDITION and NOT_REQUESTED are instructions for the planner; the other codes are facts for the reply.
+    A PRECONDITION also names the read call that is missing, so code can run it (required_checks())."""
+    def problem(code, message, call=None):
+        return {"code": code, "message": message, **({"call": call} if call else {})}
 
     if tool in unavailable:
         return [problem("UNAVAILABLE", f"{tool} failed 3 times in a row, so it will not be called again this "
                                        f"session")]
     if not requested(tool, args, intents):
-        return [problem("NOT_REQUESTED", f"the resident did not ask for {tool} {json.dumps(args)}; do not choose "
-                                         f"for them - finish with final answer and offer the options")]
+        return [problem("NOT_REQUESTED", f"the resident did not ask for {tool} {json.dumps(args)}; leave it out (do "
+                                         f"not choose for them). If nothing is left to propose, finish with final "
+                                         f"answer and offer the options")]
     problems = []
     if tool == "book_amenity":
         amenity, day, slot = args["amenity"], args["date"], args["slot"]
         avail = latest(results, "check_availability", amenity=amenity, date=day)
-        if avail is None:
-            problems.append(problem("PRECONDITION", f"call check_availability for {amenity} on {day} first"))
+        if avail is None or avail["status"] == "ERROR":
+            # A call rejected for its arguments is not a check: it is run again with the proposal's arguments.
+            problems.append(problem("PRECONDITION", f"call check_availability for {amenity} on {day} first",
+                                    {"tool": "check_availability", "args": dict(args)}))
         elif avail["status"] != "OK":
             problems.append(problem("AVAILABILITY_UNKNOWN", f"availability for {amenity} on {day} could not be "
                                                             f"checked, so it cannot be booked now"))
@@ -172,18 +270,21 @@ def precheck(tool: str, args: dict, results: list[dict], intents: list,
             status = slot_status(res, slot)
             if status is None:
                 problems.append(problem("PRECONDITION", f"call check_availability for {amenity} on {day} with slot "
-                                                        f"{slot}"))
+                                                        f"{slot}", {"tool": "check_availability", "args": dict(args)}))
             elif status != "FREE":
                 problems.append(problem(f"SLOT_{status}", f"{slot} on {fmt_day(day)} is {status}"))
             if not res["booking_window"]["ok"]:
                 problems.append(problem("OUT_OF_WINDOW", f"{fmt_day(day)} is outside the booking window"))
             if amenity == "CLUBHOUSE" and res.get("monthly_used", 0) >= res.get("monthly_cap", 99):
                 problems.append(problem("CAP_REACHED", f"the flat already has {res['monthly_used']} clubhouse "
-                                                       f"bookings that month (limit {res['monthly_cap']})"))
+                                                       f"bookings that month (limit {res['monthly_cap']}), so no "
+                                                       f"clubhouse slot on any day of that month can be booked"))
+        problems += condition_problems(args, results, intents)
         if amenity in PAID:
             dues = latest(results, "check_dues")
-            if dues is None:
-                problems.append(problem("PRECONDITION", "call check_dues first (paid amenity)"))
+            if dues is None or dues["status"] == "ERROR":
+                problems.append(problem("PRECONDITION", "call check_dues first, with no arguments (paid amenity)",
+                                        {"tool": "check_dues", "args": {}}))
             elif dues["status"] != "OK":
                 problems.append(problem("DUES_UNKNOWN", "dues could not be checked, so a paid booking cannot be made "
                                                         "now"))
@@ -191,8 +292,9 @@ def precheck(tool: str, args: dict, results: list[dict], intents: list,
                 problems.append(problem("DUES_BLOCKED", dues["result"]["summary"]))
     elif tool == "cancel_booking":
         listing = latest(results, "list_my_bookings")
-        if listing is None:
-            problems.append(problem("PRECONDITION", "call list_my_bookings first"))
+        if listing is None or listing["status"] == "ERROR":
+            problems.append(problem("PRECONDITION", "call list_my_bookings first",
+                                    {"tool": "list_my_bookings", "args": {}}))
         elif listing["status"] != "OK":
             problems.append(problem("BOOKINGS_UNKNOWN", "the booking list could not be loaded, so nothing can be "
                                                         "cancelled now"))
@@ -212,12 +314,14 @@ def precheck(tool: str, args: dict, results: list[dict], intents: list,
     elif tool == "raise_complaint":
         listing = latest(results, "list_my_complaints")
         if listing is None:
-            problems.append(problem("PRECONDITION", "call list_my_complaints first (duplicate check)"))
+            problems.append(problem("PRECONDITION", "call list_my_complaints first (duplicate check)",
+                                    {"tool": "list_my_complaints", "args": {}}))
         elif listing["status"] == "ERROR":
             # A rejected call (for example an unknown argument) is not a duplicate check. Only an unavailable
             # service lets the complaint go ahead unchecked, so a real problem is never left unreported.
             problems.append(problem("PRECONDITION", "the duplicate check failed; call list_my_complaints again "
-                                                    "with only the 'status' argument"))
+                                                    "with only the 'status' argument",
+                                    {"tool": "list_my_complaints", "args": {}}))
         elif listing["status"] == "OK":
             same = [c for c in listing["result"]["complaints"]
                     if c["category"] == args["category"] and c["status"] in ("OPEN", "IN_PROGRESS")]
@@ -227,7 +331,60 @@ def precheck(tool: str, args: dict, results: list[dict], intents: list,
     return problems
 
 
+def check_proposals(registry, proposals: list, results: list[dict], intents: list,
+                    unavailable: set[str]) -> tuple[list[dict], list[dict]]:
+    """Validate the arguments of every proposed change and run precheck() and incomplete() on the whole proposal."""
+    accepted, problems = [], []
+    for p in proposals:
+        tool = p.get("tool") if isinstance(p, dict) else None
+        spec = registry.get(tool)
+        if spec is None or spec.kind != "change":
+            problems.append({"code": "INVALID", "message": f"{tool} is not a CHANGE tool"})
+            continue
+        try:
+            args = registry.validate_args(tool, p.get("args"))
+        except ToolError as e:
+            problems.append({"code": "INVALID", "message": f"{tool}: {e.message}"})
+            continue
+        problems += precheck(tool, args, results, intents, unavailable)
+        accepted.append({"tool": tool, "args": args})
+    return accepted, problems + incomplete(accepted, intents)
+
+
+def required_checks(problems: list[dict], made: set[str]) -> list[dict]:
+    """The read calls a proposal still needs when nothing else stops it. Code runs them instead of spending planner
+    steps on a check every booking, cancellation or complaint needs anyway (a call already made is not repeated)."""
+    if not problems or any(p["code"] != "PRECONDITION" or "call" not in p for p in problems):
+        return []
+    calls = []
+    for p in problems:
+        key = f"{p['call']['tool']}:{json.dumps(p['call']['args'], sort_keys=True)}"
+        if key not in made and p["call"] not in calls:
+            calls.append(p["call"])
+    return calls
+
+
+def understood(nlu) -> list[dict]:
+    """The structured request as the planners see it. The nights of a guest-room stay are worked out in code, so the
+    planner does not have to count them (it checked and booked the check-out day too)."""
+    intents = nlu.to_dict()["intents"]
+    for i in intents:
+        s = i.get("slots", {})
+        if i["name"] != "book_amenity" or s.get("amenity") != "GUEST_ROOM" or not s.get("date"):
+            continue
+        try:
+            nights, first = int(s.get("nights") or 1), date.fromisoformat(s["date"])
+        except (TypeError, ValueError):
+            continue
+        if nights > 1:
+            i["nights_to_book"] = [(first + timedelta(days=k)).isoformat() for k in range(nights)]
+            i["check_out_day"] = (first + timedelta(days=nights)).isoformat()
+    return intents
+
+
 class ReActAgent:
+    adapts = True  # re-plans after a failed confirmed change or a failed direct read (see seed in run())
+
     def __init__(self, llm, executor, registry, prompts: dict, settings, log, context, catalog: dict):
         self.llm = llm
         self.executor = executor
@@ -239,7 +396,11 @@ class ReActAgent:
         self.context = context
         self.catalog = catalog
 
-    def run(self, *, user_text: str, nlu, state, now: datetime, memory_text: str, flat_id: str) -> AgentResult:
+    def run(self, *, user_text: str, nlu, state, now: datetime, memory_text: str, flat_id: str,
+            seed: list[dict] = ()) -> AgentResult:
+        """seed: tool results ServiceMate already got in this turn without the planner (a confirmed change that
+        failed, or a direct read that returned an error). They become the first steps, so the loop starts from
+        them: this is how the plan adapts to an error instead of stopping or repeating the call."""
         steps: list[dict] = []
         turn_results: list[dict] = []
         blocked: list[dict] = []
@@ -248,11 +409,30 @@ class ReActAgent:
         repeats: dict[str, int] = {}
         history = "\n".join(f"{m['role']}: {m['text']}" for m in
                             state.last_messages(self.settings.history_window_messages + 1)[:-1]) or "none"
+        for entry in seed:
+            args = entry.get("args", {})
+            obs = {k: v for k, v in entry.items() if k not in ("turn", "args")}
+            spec = self.registry.get(entry["tool"])
+            done_by = "the resident confirmed it and ServiceMate ran it" if spec and spec.kind == "change" else \
+                "ServiceMate ran it directly"
+            # A hint for the planner only (the reply gets the plain result): what usually comes next.
+            if spec and spec.kind == "change" and entry.get("status") == "ERROR":
+                obs["next"] = ("nothing was changed; check what is still possible (for example check_availability for "
+                               "the same amenity and date), then finish with final answer")
+            elif spec and entry.get("error") == "NOT_FOUND":
+                lister = "list_my_complaints" if entry["tool"] == "get_complaint_status" else "list_my_bookings"
+                obs["next"] = f"that ID is not one of this resident's: call {lister} so the reply can show their own"
+            steps.append({"step": len(steps) + 1, "thought": f"({done_by})",
+                          "action": {"tool": entry["tool"], "args": args}, "observation": obs})
+            turn_results.append(entry)
+            if spec and spec.kind == "read":
+                made[f"{entry['tool']}:{json.dumps(args, sort_keys=True)}"] = obs
 
         def result(kind, reason, proposals=()):
             return AgentResult(kind, steps, list(proposals), turn_results, reason, blocked)
 
-        for n in range(1, self.settings.max_agent_steps + 1):
+        first = len(steps) + 1
+        for n in range(first, first + self.settings.max_agent_steps):
             data, raw = self._think(n, user_text, nlu, now, memory_text, flat_id, history, earlier, steps)
             if data is None:
                 steps.append({"step": n, "thought": "", "error": raw})
@@ -288,21 +468,15 @@ class ReActAgent:
                     continue
             if "propose" in data:
                 proposals = data["propose"] if isinstance(data["propose"], list) else [data["propose"]]
-                accepted, problems = [], []
                 unavailable = {t for t in self.registry.names() if self.executor.breaker.is_open(t)}
-                for p in proposals:
-                    tool = p.get("tool") if isinstance(p, dict) else None
-                    spec = self.registry.get(tool)
-                    if spec is None or spec.kind != "change":
-                        problems.append({"code": "INVALID", "message": f"{tool} is not a CHANGE tool"})
-                        continue
-                    try:
-                        args = self.registry.validate_args(tool, p.get("args"))
-                    except ToolError as e:
-                        problems.append({"code": "INVALID", "message": f"{tool}: {e.message}"})
-                        continue
-                    problems += precheck(tool, args, earlier + turn_results, nlu.intents, unavailable)
-                    accepted.append({"tool": tool, "args": args})
+                accepted, problems = check_proposals(self.registry, proposals, earlier + turn_results, nlu.intents,
+                                                     unavailable)
+                needed = required_checks(problems, set(made))
+                if needed:
+                    step["checks_by_code"] = self._run_checks(needed, state, n, made, turn_results)
+                    unavailable = {t for t in self.registry.names() if self.executor.breaker.is_open(t)}
+                    accepted, problems = check_proposals(self.registry, proposals, earlier + turn_results,
+                                                         nlu.intents, unavailable)
                 step["propose"] = accepted or proposals
                 if problems:
                     blocked += [p for p in problems if p["code"] not in INTERNAL_CODES]
@@ -330,6 +504,19 @@ class ReActAgent:
             steps.append(step)
         return result("gave_up", f"reached {self.settings.max_agent_steps} steps")
 
+    def _run_checks(self, calls: list[dict], state, n: int, made: dict, turn_results: list[dict]) -> list[dict]:
+        """Run the read calls a proposal still needs (required_checks()) and record them like any other step."""
+        self.log.write("required_checks", stage="act", component="agent.ReActAgent._run_checks", step=n, calls=calls)
+        done = []
+        for call in calls:
+            outcome = self.executor.call(call["tool"], call["args"], caller="agent.ReActAgent._run_checks")
+            entry = record_observation(self.log, self.llm, state, outcome, component="agent.ReActAgent._run_checks",
+                                       step=n, note="required check run by code before the proposal")
+            turn_results.append(entry)
+            made[f"{call['tool']}:{json.dumps(call['args'], sort_keys=True)}"] = outcome.observation()
+            done.append({"tool": call["tool"], "args": call["args"], "status": entry["status"]})
+        return done
+
     def _think(self, n, user_text, nlu, now, memory_text, flat_id, history, earlier, steps):
         lines = []
         for s in steps:
@@ -338,6 +525,8 @@ class ReActAgent:
                 parts.append(f"action: {s['action']['tool']} {json.dumps(s['action']['args'])}")
             if "propose" in s:
                 parts.append(f"propose: {json.dumps(s['propose'], ensure_ascii=False)}")
+            if "checks_by_code" in s:
+                parts.append(f"checks run by code: {json.dumps(s['checks_by_code'], ensure_ascii=False)}")
             if "observation" in s:
                 parts.append(f"observation: {json.dumps(s['observation'], ensure_ascii=False)}")
             if "error" in s:
@@ -352,7 +541,7 @@ class ReActAgent:
              Part("history", history, "Conversation so far", cuttable=True),
              Part("earlier_results", earlier_text, "Tool results from earlier in this session", cuttable=True),
              Part("request", json.dumps(user_text, ensure_ascii=False), "Request"),
-             Part("understood", json.dumps(nlu.to_dict()["intents"], ensure_ascii=False), "Understood as"),
+             Part("understood", json.dumps(understood(nlu), ensure_ascii=False), "Understood as"),
              Part("steps", "\n".join(lines) or "none yet", "Steps so far"),
              Part("next", "Next step (one JSON object):")])
         result = self.llm.chat(messages, temperature=self.settings.temperature_plan,

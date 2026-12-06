@@ -17,11 +17,13 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import __version__
 from .agent import ReActAgent, findings, record_observation
+from .baseline import PlanOnceAgent
+from .claims import unverified_claims
 from .config import ROOT, Settings
 from .context import ContextBuilder, load_prompts
 from .dates import FrozenClock, fmt_day
@@ -75,13 +77,23 @@ def make_log(settings: Settings, run_id: str | None = None) -> EventLog:
                     settings.log_prompts)
 
 
+def code_sha256() -> str:
+    """One hash over the code that runs a turn (case_eval.py only scores logs, so it is left out)."""
+    code = hashlib.sha256()
+    for path in sorted((ROOT / "servicemate").glob("*.py")) + [ROOT / "scripts" / "run_case.py"]:
+        if path.name != "case_eval.py":
+            code.update(path.name.encode() + b"\0" + path.read_bytes())
+    return code.hexdigest()
+
+
 def write_run_header(log: EventLog, settings: Settings, llm, note: str = "") -> None:
     files = {"seed_db": settings.data_dir / "seed_db.json", "business_rules": settings.data_dir / "business_rules.json",
              "faq": settings.data_dir / "faq.json", "fault_profiles": settings.tests_dir / "fault_profiles.json",
              "test_cases": settings.tests_dir / "test_cases.json"}
     log.write("run_header", component="conversation_manager.write_run_header", servicemate=__version__,
-              git_commit=_git_commit(), python=sys.version.split()[0], llm=llm.describe(),
-              settings=settings.public(), test_data_sha256={k: sha256(p) for k, p in files.items() if p.exists()},
+              git_commit=_git_commit(), code_sha256=code_sha256(), python=sys.version.split()[0],
+              llm=llm.describe(), settings=settings.public(),
+              test_data_sha256={k: sha256(p) for k, p in files.items() if p.exists()},
               prompts_sha256={p.name: sha256(p) for p in sorted(settings.prompts_dir.glob("*.md"))}, note=note)
 
 
@@ -97,6 +109,10 @@ def _past(summary: str) -> str:
         if summary.startswith(verb):
             return done + summary[len(verb):]
     return summary
+
+
+def _next_day(iso: str) -> str:
+    return (date.fromisoformat(iso) + timedelta(days=1)).isoformat()
 
 
 @dataclass
@@ -147,8 +163,9 @@ class ConversationManager:
         context = ContextBuilder(self.llm, settings.context_budget_tokens, settings.reply_reserve_tokens)
         prompts = load_prompts(settings.prompts_dir)
         self.understander = Understander(self.llm, prompts, settings, self.log, context, self.rules, self.faq)
-        self.agent = ReActAgent(self.llm, self.executor, self.registry, prompts, settings, self.log, context,
-                                self.catalog)
+        agent_class = {"react": ReActAgent, "baseline": PlanOnceAgent}[settings.agent]
+        self.agent = agent_class(self.llm, self.executor, self.registry, prompts, settings, self.log, context,
+                                 self.catalog)
         self.responder = Responder(self.llm, prompts, settings, self.log, context)
         self.log.bind(case_id=case_id, session_id=self.session_id, resident_id=resident_id,
                       session_date=session_start.isoformat(timespec="minutes"), turn=self.state.turn)
@@ -223,7 +240,9 @@ class ConversationManager:
 
     # ------------------------------------------------------------------ changes
     def _resume_in_flight(self) -> list[dict]:
-        """After a crash, finish confirmed actions that were in flight, reusing their saved idempotency keys."""
+        """After a crash, finish confirmed actions that were in flight, reusing their saved idempotency keys. The
+        whole confirmed batch is marked in flight before its first change, so a crash between two changes (for
+        example after the new booking of a move and before the cancellation) still finishes the rest."""
         in_flight = self.state.actions(EXECUTING)
         if not in_flight:
             return []
@@ -231,28 +250,35 @@ class ConversationManager:
                        actions=[(a.action_id, a.tool, a.idempotency_key) for a in in_flight])
         return self._execute(in_flight, caller="_resume_in_flight")
 
+    def _previous_ok(self, action: PendingAction) -> bool:
+        """Did the action before this one (in the order they were proposed) succeed? Used when a resumed batch
+        starts part-way through and its first action depends on one that finished before the crash."""
+        actions = self.state.actions()
+        index = next((i for i, a in enumerate(actions) if a.action_id == action.action_id), 0)
+        return index == 0 or actions[index - 1].status not in ("FAILED", "UNAVAILABLE", "SKIPPED", "DECLINED")
+
     def _execute(self, actions: list[PendingAction], caller: str) -> list[dict]:
-        results, previous_ok = [], True
         for a in actions:
-            if a.depends_on_previous and not previous_ok:
-                a.status, a.result = "SKIPPED", {"reason": "the previous step did not succeed"}
-                self.state.put_action(a)
-                results.append(self._action_fact(a))
-                continue
             a.idempotency_key = a.idempotency_key or f"{self.session_id}/{a.action_id}"
             a.status = EXECUTING
             self.state.put_action(a)
-            self._save("before_change")
-            outcome = self.executor.call(a.tool, a.args, idempotency_key=a.idempotency_key,
-                                         caller=f"conversation_manager.{caller}")
-            record_observation(self.log, self.llm, self.state, outcome, component=f"conversation_manager.{caller}")
-            a.status = {"OK": "DONE", "BUSINESS_ERROR": "FAILED"}.get(outcome.status, "UNAVAILABLE")
-            a.result = outcome.observation()
+        self._save("before_change")
+        results, previous_ok = [], self._previous_ok(actions[0]) if actions else True
+        for a in actions:
+            if a.depends_on_previous and not previous_ok:
+                a.status, a.result = "SKIPPED", {"reason": "the previous step did not succeed"}
+            else:
+                outcome = self.executor.call(a.tool, a.args, idempotency_key=a.idempotency_key,
+                                             caller=f"conversation_manager.{caller}")
+                record_observation(self.log, self.llm, self.state, outcome,
+                                   component=f"conversation_manager.{caller}")
+                a.status = {"OK": "DONE", "BUSINESS_ERROR": "FAILED"}.get(outcome.status, "UNAVAILABLE")
+                a.result = outcome.observation()
+                self._remember_action(a, outcome)
+                previous_ok = outcome.ok
             self.state.put_action(a)
-            self._remember_action(a, outcome)
-            previous_ok = outcome.ok
             results.append(self._action_fact(a))
-        self._save("after_change")
+            self._save("after_change")
         return results
 
     @staticmethod
@@ -301,6 +327,15 @@ class ConversationManager:
     def _with_resumed(self, text: str, resumed: list[dict]) -> str:
         return f"{self._results_text(resumed)} {text}".strip() if resumed else text
 
+    def _claim_check(self, results: list[dict] = ()):
+        """Reply check for turns that ran or resumed changes: every success claim must be backed by a change done in
+        this session (or name a record a tool returned in this turn)."""
+        done = [{"tool": a.tool, "args": a.args, "result": (a.result or {}).get("result", {})}
+                for a in self.state.actions("DONE")]
+        known = {i for r in results if r.get("status") == "OK" for i in ID_PATTERN.findall(json.dumps(r.get("result")))}
+        today = self.clock.today()
+        return lambda text: unverified_claims(text, done, today, known)
+
     # ------------------------------------------------------------------ pattern handlers
     def _do_confirm_pending(self, text, nlu, resumed):
         awaiting = self.state.actions(AWAITING)
@@ -318,9 +353,16 @@ class ConversationManager:
         self.log.write("plan", stage="plan", component=component, note="deterministic plan: run the confirmed changes",
                        plan=[{"tool": a.tool, "args": a.args} for a in awaiting])
         results = resumed + self._execute(awaiting, caller="_do_confirm_pending")
+        failed = [a for a in self.state.actions("FAILED") if a.action_id in {x.action_id for x in awaiting}]
+        if failed and self.agent.adapts:
+            # A rule said no at the last moment (for example the slot was taken after the check): re-plan from the
+            # error instead of only reporting it, so the reply can offer what is still possible.
+            seed = [{"turn": self.state.turn, "tool": a.tool, "args": a.args, **(a.result or {})} for a in failed]
+            return self._agent_reply(text, nlu, resumed, seed=seed, executed=results)
         return self.responder.compose(kind="action_result", user_text=text, facts={"actions": results},
                                       history=self._recent(), done_ids=self._done_ids(results),
-                                      fallback=self._results_text(results), component=component)
+                                      fallback=self._results_text(results), component=component,
+                                      claim_check=self._claim_check())
 
     def _do_memory_consent(self, text, nlu, resumed):
         request, self.state.consent_request = self.state.consent_request, None
@@ -515,6 +557,13 @@ class ConversationManager:
                     detail = self.executor.call("get_complaint_status", {"ticket_id": match}, caller=component)
                     results.append(record_observation(self.log, self.llm, self.state, detail, component=component))
         self.state.frame = None
+        errors = [r for r in results if r["status"] == "ERROR"]
+        if errors and self.agent.adapts:
+            # A direct read got a permanent error (an unknown ticket, an invalid argument): the fixed plan cannot
+            # go on, so the ReAct agent re-plans from the error (for example lists the resident's own complaints).
+            self.log.write("plan", stage="plan", component=component, note="direct call failed: the agent re-plans",
+                           errors=[{"tool": r["tool"], "error": r.get("error")} for r in errors])
+            return self._agent_reply(text, nlu, resumed, seed=results, component=component)
         facts = {"findings": findings(results), "results": [{k: v for k, v in r.items() if k != "turn"} for r in results]}
         if resumed:
             facts["resumed_actions"] = resumed
@@ -522,7 +571,8 @@ class ConversationManager:
                                       done_ids=self._done_ids(resumed), component=component,
                                       fallback=self._with_resumed("Sorry, I couldn't put that answer together "
                                                                   "reliably. Please ask again or contact the society "
-                                                                  "office.", resumed))
+                                                                  "office.", resumed),
+                                      claim_check=self._claim_check(results) if resumed else None)
 
     @staticmethod
     def _match_complaint(complaints: list[dict], hint: str) -> str | None:
@@ -536,20 +586,29 @@ class ConversationManager:
         return max(scored)[2] if scored else None
 
     def _do_react_agent(self, text, nlu, resumed):
-        component = "conversation_manager.ConversationManager._do_react_agent"
+        return self._agent_reply(text, nlu, resumed)
+
+    def _agent_reply(self, text, nlu, resumed, *, seed: list[dict] = (), executed: list[dict] | None = None,
+                     component: str = "conversation_manager.ConversationManager._do_react_agent"):
+        """Run the agent (ReAct loop or plan-once baseline) and turn its result into a reply. `seed` and `executed`
+        are set when the agent re-plans after a failed confirmed change or a failed direct read."""
         memory_text = self.memory.as_text(self.resident_id, query=text, k=3, today=self.clock.today())
         result = self.agent.run(user_text=text, nlu=nlu, state=self.state, now=self.clock.now(),
-                                memory_text=memory_text, flat_id=self.flat_id)
+                                memory_text=memory_text, flat_id=self.flat_id, **({"seed": seed} if seed else {}))
         self.state.frame = None
-        self.log.write("agent_result", stage="plan", component="agent.ReActAgent.run", kind=result.kind,
-                       stop_reason=result.stop_reason, steps=len(result.steps), proposals=result.proposals,
-                       blocked=result.blocked)
+        self.log.write("agent_result", stage="plan", component=f"{type(self.agent).__module__.split('.')[-1]}."
+                                                               f"{type(self.agent).__name__}.run",
+                       kind=result.kind, stop_reason=result.stop_reason, steps=len(result.steps),
+                       proposals=result.proposals, blocked=result.blocked, seeded=len(seed))
         facts = {"findings": findings(result.observations),
                  "tool_results": [{k: v for k, v in r.items() if k != "turn"} for r in result.observations]}
+        if executed is not None:
+            facts = {"actions": executed, **facts}
         if result.blocked:
             facts["cannot_do_because"] = list(dict.fromkeys(b["message"] for b in result.blocked))
         if resumed:
             facts["resumed_actions"] = resumed
+        done_ids = self._done_ids(executed if executed is not None else resumed)
         if result.kind == "needs_confirmation":
             for old in self.state.actions(AWAITING):
                 old.status, old.result = "DECLINED", {"reason": "superseded by a new request"}
@@ -557,9 +616,16 @@ class ConversationManager:
             purpose = next((i.slots["purpose"] for i in nlu.intents if i.slots.get("purpose")), None)
             actions = []
             for i, p in enumerate(result.proposals):
-                follows_booking = i > 0 and result.proposals[i - 1]["tool"] == "book_amenity"
+                prev = result.proposals[i - 1] if i > 0 else None
+                # A cancellation that follows a booking is the second half of a move; the next night of a guest-room
+                # stay belongs to the same stay. Either is skipped if the step before it did not succeed.
+                follows_booking = prev is not None and prev["tool"] == "book_amenity"
+                next_night = follows_booking and p["tool"] == "book_amenity" and \
+                    p["args"]["amenity"] == prev["args"]["amenity"] == "GUEST_ROOM" and \
+                    p["args"]["date"] == _next_day(prev["args"]["date"])
                 action = PendingAction(self.state.new_action_id(), p["tool"], p["args"], p["summary"],
-                                       depends_on_previous=p["tool"] == "cancel_booking" and follows_booking,
+                                       depends_on_previous=(p["tool"] == "cancel_booking" and follows_booking) or
+                                       next_night,
                                        created_turn=self.state.turn,
                                        context={"purpose": purpose} if purpose else {})
                 self.state.put_action(action)
@@ -570,16 +636,19 @@ class ConversationManager:
             self._save("pending_created")
             facts["about_to_ask"] = [a.summary for a in actions]
             return self.responder.compose(kind="ask_confirmation", user_text=text, facts=facts,
-                                          history=self._recent(), done_ids=self._done_ids(resumed),
+                                          history=self._recent(), done_ids=done_ids,
                                           component=component, fallback=self._with_resumed("I've checked the details.",
                                                                                            resumed),
                                           suffix=confirmation_question(actions))
         kind = {"answer": "answer", "refuse": "refuse"}.get(result.kind, "gave_up")
-        fallback = ("Sorry, I couldn't complete that request, and nothing was changed. Please try again or contact the "
-                    "society office (Mon-Sat 10:00-18:00).")
+        if executed is not None:
+            fallback = self._results_text(executed)
+        else:
+            fallback = self._with_resumed("Sorry, I couldn't complete that request, and nothing was changed. Please "
+                                          "try again or contact the society office (Mon-Sat 10:00-18:00).", resumed)
+        check = self._claim_check(result.observations) if executed is not None or resumed else None
         return self.responder.compose(kind=kind, user_text=text, facts=facts, history=self._recent(),
-                                      done_ids=self._done_ids(resumed), fallback=self._with_resumed(fallback, resumed),
-                                      component=component)
+                                      done_ids=done_ids, fallback=fallback, component=component, claim_check=check)
 
     def _do_small_talk(self, text, nlu, resumed):
         component = "conversation_manager.ConversationManager._do_small_talk"
