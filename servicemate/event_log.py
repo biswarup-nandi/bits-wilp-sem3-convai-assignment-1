@@ -56,14 +56,16 @@ class EventLog:
         self.context.update(fields)
 
     def reset_turn(self) -> None:
-        self.turn_stats = {"llm_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "llm_latency_ms": 0.0,
-                           "tool_attempts": 0, "logical_tool_calls": 0, "started": time.perf_counter()}
+        self.turn_stats = {"llm_calls": 0, "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0,
+                           "llm_latency_ms": 0.0, "tool_attempts": 0, "logical_tool_calls": 0,
+                           "started": time.perf_counter()}
 
     def write(self, event: str, **fields) -> dict:
         self.seq += 1
         if event == "llm_call":
             self.turn_stats["llm_calls"] += 1
             self.turn_stats["prompt_tokens"] += fields.get("prompt_tokens", 0)
+            self.turn_stats["cached_tokens"] += fields.get("cached_tokens", 0)
             self.turn_stats["completion_tokens"] += fields.get("completion_tokens", 0)
             self.turn_stats["llm_latency_ms"] += fields.get("latency_ms", 0.0)
             if not self.log_prompts:

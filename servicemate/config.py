@@ -37,6 +37,12 @@ class Settings:
     llm_dtype: str = "bfloat16"
     llm_threads: int = 0
     llm_seed: int = 121
+    # Task 5(b): reuse the key/value states of the prompt prefix a call shares with the previous call of the same
+    # prompt template (hf backend; llm.PrefixCache). Outputs are unchanged; Tasks 1-4 ran without it.
+    llm_prefix_cache: bool = True
+    llm_cache_slots: int = 4
+    # Qwen3 hybrid models think in a <think> block unless told not to; ServiceMate never uses thinking (Task 5(a)).
+    llm_thinking: bool = False
 
     temperature_nlu: float = 0.0
     temperature_plan: float = 0.0

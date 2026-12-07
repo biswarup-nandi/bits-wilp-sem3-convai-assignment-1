@@ -112,7 +112,7 @@ class Responder:
         result = self.llm.chat(messages, temperature=self.settings.temperature_respond,
                                max_tokens=self.settings.max_tokens_respond)
         self.log.write("llm_call", stage="respond", component=component, kind=kind, attempt=attempt,
-                       model=result.model, prompt_tokens=result.prompt_tokens,
+                       model=result.model, prompt_tokens=result.prompt_tokens, cached_tokens=result.cached_tokens,
                        completion_tokens=result.completion_tokens, latency_ms=result.latency_ms,
                        finish_reason=result.finish_reason, parts_tokens=counts, cuts=cuts, budget=self.context.last,
                        output=result.text, prompt=messages)

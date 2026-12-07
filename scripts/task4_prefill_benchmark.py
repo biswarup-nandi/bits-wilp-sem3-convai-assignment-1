@@ -36,7 +36,8 @@ def main() -> None:
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--max-tokens", type=int, default=16)
     args = parser.parse_args()
-    settings = Settings.from_env(log_path=Path(args.log).resolve())
+    # Every call must compute its whole prompt: the prefix cache (Task 5(b)) would hide what a prompt token costs.
+    settings = Settings.from_env(log_path=Path(args.log).resolve(), llm_prefix_cache=False)
     llm = make_llm(settings)
     log = make_log(settings)
     write_run_header(log, settings, llm, note="Task 4(e): prompt-size benchmark")

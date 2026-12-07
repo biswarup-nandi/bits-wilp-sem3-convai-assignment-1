@@ -182,7 +182,8 @@ def main() -> None:
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args()
 
-    settings = Settings.from_env(log_path=(ROOT / args.log).resolve())
+    # As in the reported Task 2 runs: no prefix cache (Task 5(b)), so latencies compare prompts, not cache hits.
+    settings = Settings.from_env(log_path=(ROOT / args.log).resolve(), llm_prefix_cache=False)
     system_path = (ROOT / args.system).resolve()
     system = system_path.read_text(encoding="utf-8").strip()
     items = pick([i for i in load_items(args.sources) if i["stage"] in args.stages], args.per_group)

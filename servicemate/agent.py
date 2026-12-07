@@ -585,7 +585,8 @@ class ReActAgent:
                                max_tokens=self.settings.max_tokens_plan, json_only=True)
         data, error, fixed = extract_json(result.text)
         self.log.write("llm_call", stage="plan", component="agent.ReActAgent._think", step=n, model=result.model,
-                       prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
+                       prompt_tokens=result.prompt_tokens, cached_tokens=result.cached_tokens,
+                       completion_tokens=result.completion_tokens,
                        latency_ms=result.latency_ms, finish_reason=result.finish_reason, parts_tokens=counts,
                        cuts=cuts, budget=self.context.last, output=result.text, parse_error=error, json_repaired=fixed,
                        prompt=messages)

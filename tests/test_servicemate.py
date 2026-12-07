@@ -19,7 +19,7 @@ from servicemate.dates import FrozenClock, find_dates, find_times  # noqa: E402
 from servicemate.db import connect, create_database  # noqa: E402
 from servicemate.evaluation import score_turn  # noqa: E402
 from servicemate.event_log import EventLog, Redactor  # noqa: E402
-from servicemate.llm import ScriptedLLM  # noqa: E402
+from servicemate.llm import PrefixCache, ScriptedLLM  # noqa: E402
 from servicemate.memory import MemoryStore, rank_episodes  # noqa: E402
 from servicemate.nlu import Intent, NLUResult, Understander, extract_json  # noqa: E402
 from servicemate.reliability import CircuitBreaker, FaultInjector, SimulatedCrash, ToolExecutor  # noqa: E402
@@ -1020,3 +1020,59 @@ def test_a_question_whether_a_slot_is_free_is_not_turned_into_a_booking(tmp_path
     assert turn.pattern == "single_tool" and not manager.state.actions()
     assert "purpose: a party" in manager.stm.notes_text(manager.state)
     manager.close()
+
+
+class FakeKV:
+    """Stands in for transformers' DynamicCache: crop() takes a negative count of tokens to drop from the end."""
+
+    def __init__(self):
+        self.tokens = []
+
+    def get_seq_length(self):
+        return len(self.tokens)
+
+    def crop(self, n):
+        assert n < 0
+        del self.tokens[n:]
+
+
+def _generate(cache: PrefixCache, system: str, ids: list[int], output: list[int]) -> int:
+    """One call as HFLocalLLM.chat() makes it: take the slot, 'compute' the rest, keep prompt + output but the last."""
+    key = cache.key([{"role": "system", "content": system}, {"role": "user", "content": "..."}])
+    kv, reused = cache.take(key, ids)
+    assert kv.tokens == ids[:reused]
+    kv.tokens = ids + output[:-1]
+    cache.keep(key, list(kv.tokens), kv)
+    return reused
+
+
+def test_prefix_cache_reuses_the_common_prefix_of_the_same_template():
+    cache = PrefixCache(FakeKV)
+    assert _generate(cache, "understand", [1, 2, 3, 4, 5], [9, 9]) == 0
+    assert _generate(cache, "understand", [1, 2, 3, 7, 8, 6], [9]) == 3
+    # A re-ask repeats the whole previous prompt and the reply, so everything but the new message is reused.
+    assert _generate(cache, "understand", [1, 2, 3, 7, 8, 6, 5, 5], [9]) == 6
+
+
+def test_prefix_cache_always_leaves_one_prompt_token_to_compute():
+    cache = PrefixCache(FakeKV)
+    _generate(cache, "plan", [1, 2, 3, 4], [9, 9])
+    assert _generate(cache, "plan", [1, 2, 3, 4], [9]) == 3
+
+
+def test_prefix_cache_keeps_one_slot_per_template():
+    # The plan and respond prompts share the system prompt; a respond call must not take over the plan slot.
+    cache = PrefixCache(FakeKV)
+    _generate(cache, "plan", [1, 2, 3, 4, 5, 6], [9])
+    assert _generate(cache, "respond", [1, 2, 3, 7], [9]) == 0
+    assert _generate(cache, "plan", [1, 2, 3, 4, 5, 8], [9]) == 5
+
+
+def test_prefix_cache_drops_the_least_recently_used_slot():
+    cache = PrefixCache(FakeKV, max_slots=2)
+    _generate(cache, "a", [1, 2, 3], [9])
+    _generate(cache, "b", [4, 5, 6], [9])
+    _generate(cache, "a", [1, 2, 7], [9])
+    _generate(cache, "c", [7, 8, 9], [9])
+    assert _generate(cache, "a", [1, 2, 3], [9]) == 2
+    assert _generate(cache, "b", [4, 5, 6], [9]) == 0

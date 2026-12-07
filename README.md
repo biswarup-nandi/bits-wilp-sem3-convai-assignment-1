@@ -21,9 +21,12 @@ ServiceMate is a chat assistant for the helpdesk of a housing society. Everythin
 | `scripts/task3_report.py` | Task 3: judges every logged case against its test case and builds every Task 3 table |
 | `scripts/task4_report.py` | Task 4: judges the memory runs (memory expectations, forget probes, short-term probes) and builds every Task 4 table, including the retrieval comparison |
 | `scripts/task4_prefill_benchmark.py` | Task 4(e): what a prompt token costs on this machine (prompt sizes 500 to 8,000 tokens) |
+| `scripts/task5_suite.py` | Task 5: runs the 46 core cases (or some of them) in one process, resuming a stopped run |
+| `scripts/task5_report.py` | Task 5: judges the model and optimisation runs and builds every Task 5 table, including the monthly cost |
+| `scripts/task5_dtype_benchmark.py` | Task 5: the same logged calls in bfloat16 and float32 on this machine |
 | `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, `task3_scenarios.json` (three extra Task 3 cases) and `task4_retrieval_queries.json` (the Task 4(c) retrieval test set) |
 | `test-data/` | Test plan, seed database, business rules, FAQ, fault profiles, test cases and their validator |
-| `docs/` | Report sections and figures, and `task3_must_include.json` (the Task 3 hand check the report reads) |
+| `docs/` | Report sections and figures, `task3_must_include.json` and `task5_must_include.json` (the Task 3 and Task 5 hand checks the reports read), and `task5_prices.json` (the list prices Task 5's cost estimate uses) |
 | `logs/` | JSONL logs of the reported runs (unedited) |
 | `runtime/` | Society database, memory and conversation state. Created on first run and not committed. |
 
@@ -39,6 +42,8 @@ cp .env.example .env    # optional: change the model, backend or fault profile
 ```
 
 The default LLM is `Qwen/Qwen3-4B-Instruct-2507` (Apache-2.0), pinned to revision `cdbee75f`. It runs locally with Hugging Face transformers. The first run downloads about 8 GB into the Hugging Face cache. On the CPU used here (16 torch threads), one LLM call took 10-48 s (median 21 s) in the reported run, so an agent turn takes 2-3 minutes. To use a hosted or Ollama model instead, set `SM_LLM_BACKEND=openai`, plus `SM_LLM_BASE_URL`, `SM_LLM_MODEL` and `SM_LLM_API_KEY` in `.env`.
+
+Since Task 5 the prefix cache is on by default (`SM_LLM_PREFIX_CACHE=1`): a call reuses the part of its prompt it shares with the previous call of the same step, which leaves the outputs unchanged and roughly halves the time per turn. Tasks 1 to 4 ran without it; set `SM_LLM_PREFIX_CACHE=0` to repeat them as they ran. On a CPU without bfloat16 instructions, such as the Intel i9-11900K that Task 5 used, set `SM_LLM_DTYPE=float32`: it is about twice as fast there.
 
 ## Run
 
@@ -129,5 +134,30 @@ python scripts/task4_report.py --out docs/task4_evidence.md
 ```
 
 Without `--continue`, `run_case.py RC-S3` runs the whole chain RC-S1 to RC-S3 in one process, each session as a new `ConversationManager` on its own date. The exact commands of the reported runs are in the Reproduce section of the [Task 4 write-up](docs/task4_memory.md#reproduce).
+
+## Task 5 experiments
+
+The [Task 5 write-up](docs/task5_models_cost.md) compares two models, explains the prefix cache ([`servicemate/llm.py`](servicemate/llm.py): `PrefixCache`) and estimates the monthly cost. Every table comes from [`docs/task5_evidence.md`](docs/task5_evidence.md), which `scripts/task5_report.py` builds from these logs (all made on one machine, an Intel i9-11900K, in float32):
+
+| Log | What produced it |
+|---|---|
+| `logs/task5_qwen4b_runs.jsonl` | The 46 core cases with Qwen3-4B-Instruct-2507 and no prefix cache (the system as Task 4 left it), profile P0 |
+| `logs/task5_qwen4b_cache_runs.jsonl` | The same with the prefix cache |
+| `logs/task5_qwen17b_cache_runs.jsonl` | The same with Qwen3-1.7B (thinking off) and the prefix cache |
+| `logs/task5_repeats_runs.jsonl` | FAQ-01, MS-01 and OOS-01 three times per configuration, each repeat a fresh process |
+| `logs/task5_p1_runs.jsonl` | Qwen3-4B with the prefix cache under 20% random tool faults (P1) on the 31 cases without a scripted fault plan, outside the journey |
+| `logs/task5_dtype_benchmark.jsonl` | `task5_dtype_benchmark.py`: three logged calls in bfloat16 and in float32 |
+
+The `must_include` facts of every reply were judged by hand; the judgments are in [`docs/task5_must_include.json`](docs/task5_must_include.json), and the report checks each one against the logged runs. The list prices of the cost estimate are in [`docs/task5_prices.json`](docs/task5_prices.json).
+
+```bash
+# the whole core suite in one process (resumes a stopped run); the returning-resident journey runs as one chain
+SM_LLM_DTYPE=float32 SM_LLM_PREFIX_CACHE=0 python scripts/task5_suite.py --log logs/dev_runs.jsonl
+# the second model
+SM_LLM_MODEL=Qwen/Qwen3-1.7B SM_LLM_REVISION=70d244cc86ccca08cf5af4e1e306ecf908b1ad5e python scripts/task5_suite.py --log logs/dev_runs.jsonl
+python scripts/task5_report.py --out docs/task5_evidence.md
+```
+
+The exact commands of the reported runs are in the Reproduce section of the [Task 5 write-up](docs/task5_models_cost.md#reproduce).
 
 Residents R001 to R006 and their test roles are listed in the [test plan](test-data/docs/test_plan.md).

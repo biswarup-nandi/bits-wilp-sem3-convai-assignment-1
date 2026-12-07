@@ -151,8 +151,8 @@ def run_case(case: dict, settings: Settings, llm, log, label_specs: dict, max_tu
             s = result.stats
             say(f"[T{n}] servicemate> {result.reply}")
             say(f"      pattern={result.pattern} llm_calls={s['llm_calls']} tokens={s['prompt_tokens']}+"
-                f"{s['completion_tokens']} tool_calls={s['logical_tool_calls']} attempts={s['tool_attempts']} "
-                f"time={s['wall_ms'] / 1000:.1f}s")
+                f"{s['completion_tokens']} cached={s['cached_tokens']} tool_calls={s['logical_tool_calls']} "
+                f"attempts={s['tool_attempts']} time={s['wall_ms'] / 1000:.1f}s")
         except SimulatedCrash as crash:
             say(f"[T{n}] !! process crashed: {crash}")
             log.write("crash", component="scripts.run_case", reason=str(crash))

@@ -241,7 +241,7 @@ class ConversationManager:
     def _turn_stats(self) -> dict:
         s = self.log.turn_stats
         return {"llm_calls": s["llm_calls"], "prompt_tokens": s["prompt_tokens"],
-                "completion_tokens": s["completion_tokens"],
+                "cached_tokens": s["cached_tokens"], "completion_tokens": s["completion_tokens"],
                 "total_tokens": s["prompt_tokens"] + s["completion_tokens"],
                 "llm_latency_ms": round(s["llm_latency_ms"], 1), "tool_attempts": s["tool_attempts"],
                 "logical_tool_calls": s["logical_tool_calls"],

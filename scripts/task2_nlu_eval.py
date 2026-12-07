@@ -372,10 +372,13 @@ def main() -> None:
     parser.add_argument("--items", nargs="*", default=None, help="only these item IDs, e.g. MD-01:2 N-MA-03")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--list", action="store_true", help="print the turns and their context, no LLM")
+    parser.add_argument("--prefix-cache", action="store_true",
+                        help="reuse the cached prompt prefix (Task 5(b)); off by default, as in the Task 2 runs, so "
+                             "latencies compare prompts")
     args = parser.parse_args()
 
     settings = Settings.from_env(temperature_nlu=args.temperature, max_tokens_nlu=args.max_tokens,
-                                 log_path=(ROOT / args.log).resolve())
+                                 log_path=(ROOT / args.log).resolve(), llm_prefix_cache=args.prefix_cache)
     test_cases = json.loads((settings.tests_dir / "test_cases.json").read_text(encoding="utf-8"))
     items = build_items(test_cases)
     if args.subsets:

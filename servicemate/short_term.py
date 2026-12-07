@@ -157,7 +157,7 @@ class ShortTermMemory:
              Part("task", "The updated summary:")])
         result = self.llm.chat(messages, temperature=0.0, max_tokens=self.max_tokens)
         self.log.write("llm_call", stage="summarize", component="short_term.ShortTermMemory.after_turn",
-                       model=result.model, prompt_tokens=result.prompt_tokens,
+                       model=result.model, prompt_tokens=result.prompt_tokens, cached_tokens=result.cached_tokens,
                        completion_tokens=result.completion_tokens, latency_ms=result.latency_ms,
                        finish_reason=result.finish_reason, parts_tokens=counts, cuts=cuts, output=result.text,
                        prompt=messages, messages_added=len(leaving))
