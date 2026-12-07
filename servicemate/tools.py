@@ -155,10 +155,10 @@ def _dues_summary(ctx: ToolContext) -> dict:
             "last_payment": last_paid}
 
 
-def _clubhouse_used(ctx: ToolContext, month: str) -> list[str]:
-    rows = ctx.conn.execute("SELECT booking_id FROM bookings WHERE flat_id = ? AND amenity = 'CLUBHOUSE' AND "
-                            "status <> 'CANCELLED' AND substr(date, 1, 7) = ? ORDER BY date", (ctx.flat_id, month))
-    return [r["booking_id"] for r in rows]
+def _clubhouse_used(ctx: ToolContext, month: str) -> list[sqlite3.Row]:
+    return ctx.conn.execute("SELECT booking_id, date, slot FROM bookings WHERE flat_id = ? AND amenity = 'CLUBHOUSE' "
+                            "AND status <> 'CANCELLED' AND substr(date, 1, 7) = ? ORDER BY date",
+                            (ctx.flat_id, month)).fetchall()
 
 
 def _live_booking(ctx: ToolContext, amenity: str, day: str, slot: str) -> sqlite3.Row | None:
@@ -221,6 +221,8 @@ def check_availability(ctx: ToolContext, amenity: str, date: str, slot: str | No
         result.update(monthly_used=len(used), monthly_cap=cap)
         if len(used) >= cap:
             result.pop("other_free_slots", None)
+            # The bookings that use up the month, so the resident can choose one to cancel.
+            result["bookings_this_month"] = [f"{r['booking_id']} on {fmt_day(r['date'])}, {r['slot']}" for r in used]
     result["summary"] = _availability_summary(result, statuses, slot, a["name"].lower())
     return result
 
@@ -243,7 +245,8 @@ def _availability_summary(result: dict, statuses: list[dict], slot: str | None, 
         text += (f" This date is outside the {window['max_days_ahead']}-day booking window; bookings open on "
                  f"{fmt_day(window['opens_on'])}." if window.get("opens_on") else " This date is in the past.")
     if "monthly_used" in result:
-        text += f" Clubhouse bookings for this flat that month: {result['monthly_used']} of {result['monthly_cap']}."
+        text += f" Clubhouse bookings for this flat that month: {result['monthly_used']} of {result['monthly_cap']}"
+        text += f" ({'; '.join(result['bookings_this_month'])})." if result.get("bookings_this_month") else "."
     if capped:
         text += (" The monthly limit is reached, so this flat cannot book any clubhouse slot that month, whichever "
                  "slot is free. It can book again after cancelling one of those bookings, or for a later month.")
@@ -370,7 +373,7 @@ def book_amenity(ctx: ToolContext, amenity: str, date: str, slot: str, idempoten
             cap = _rule(ctx, "R3")["max_per_flat_per_month"]
             if len(used) >= cap:
                 raise ToolError("CAP_REACHED", f"Limit of {cap} clubhouse bookings per flat per month reached",
-                                {"bookings_this_month": used})
+                                {"bookings_this_month": [r["booking_id"] for r in used]})
         existing = _live_booking(ctx, amenity, day.isoformat(), slot)
         if existing is not None:
             if existing["flat_id"] == ctx.flat_id:

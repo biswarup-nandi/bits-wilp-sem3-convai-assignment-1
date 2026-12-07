@@ -26,15 +26,16 @@ from .baseline import PlanOnceAgent
 from .claims import unverified_claims
 from .config import ROOT, Settings
 from .context import ContextBuilder, load_prompts
-from .dates import FrozenClock, fmt_day
+from .dates import FrozenClock, find_dates, fmt_day
 from .db import connect, create_database
 from .event_log import EventLog, Redactor
 from .llm import make_llm
-from .memory import FACT_LABELS, MemoryStore
-from .nlu import Understander
+from .memory import FACT_LABELS, MemoryStore, short_day
+from .nlu import Intent, Understander
 from .reliability import CircuitBreaker, FaultInjector, ToolExecutor
-from .responder import ID_PATTERN, Responder
-from .router import SLOT_FILLING_INTENTS, restates, route
+from .responder import FLAT_PATTERN, ID_PATTERN, Responder
+from .router import SLOT_FILLING_INTENTS, RouteDecision, restates, route
+from .short_term import GUEST_COUNT, ShortTermMemory, clean_purpose, notes_for_log, render_note, render_notes
 from .state import AWAITING, EXECUTING, ConversationState, PendingAction, StateStore
 from .tools import ToolContext, ToolRegistry
 
@@ -44,6 +45,11 @@ EXPLICIT_CONSENT = re.compile(r"\b(remember|save|note (?:that|it|down)|store|kee
                               r"send\b.*\bto my)\b", re.I)
 PAST_TENSE = {"book ": "Booked ", "cancel ": "Cancelled ", "raise ": "Raised "}
 RETRY_REQUEST = re.compile(r"\b(?:try (?:it )?(?:again|once more|one more time)|retry)\b", re.I)
+BOOKING_WORDS = re.compile(r"\b(?:book|reserve|another|again|new)\b", re.I)
+CANCEL_WORDS = re.compile(r"\bcancel", re.I)
+MOVE_WORDS = re.compile(r"\b(?:move|shift|reschedule|postpone|prepone|swap|instead|change)\b", re.I)
+GENERIC_RECALL = re.compile(r"\b(?:remember|know|saved|stored|kept|have)\b[\w\s']{0,20}\babout me\b|"
+                            r"\bwhat do you remember\b|\bwhat (?:have you|do you have) (?:saved|stored|on me)\b", re.I)
 SYSTEM_NAMES = {"book_amenity": ("booking system", "booked"), "cancel_booking": ("booking system", "cancelled"),
                 "raise_complaint": ("complaint system", "raised")}
 
@@ -160,20 +166,29 @@ class ConversationManager:
         self.executor = ToolExecutor(self.registry, ctx, injector, self.breaker, self.log,
                                      self.fault_profiles["retry_policy"], self.state.tool_calls, sleep=sleep,
                                      seed=settings.fault_seed, persist=self._persist)
-        context = ContextBuilder(self.llm, settings.context_budget_tokens, settings.reply_reserve_tokens)
+        context = ContextBuilder(self.llm, settings.context_budget_tokens, settings.reply_reserve_tokens,
+                                 settings.budget_cut_strategy, settings.context_allowance_tokens)
         prompts = load_prompts(settings.prompts_dir)
         self.understander = Understander(self.llm, prompts, settings, self.log, context, self.rules, self.faq)
         agent_class = {"react": ReActAgent, "baseline": PlanOnceAgent}[settings.agent]
         self.agent = agent_class(self.llm, self.executor, self.registry, prompts, settings, self.log, context,
                                  self.catalog)
         self.responder = Responder(self.llm, prompts, settings, self.log, context)
+        self.stm = ShortTermMemory(settings.stm_strategy, settings.history_window_messages, self.catalog,
+                                   llm=self.llm, log=self.log, context=context, max_tokens=settings.max_tokens_summary)
         self.log.bind(case_id=case_id, session_id=self.session_id, resident_id=resident_id,
                       session_date=session_start.isoformat(timespec="minutes"), turn=self.state.turn)
         self.log.write("session_start", component="conversation_manager.ConversationManager.__init__",
                        restored=self.restored, fault_profile=settings.fault_profile,
                        fault_mode="scripted" if scripted is not None else "profile",
                        pending=[(a.action_id, a.tool, a.status) for a in self.state.actions()],
-                       breakers=self.breaker.to_dict())
+                       breakers=self.breaker.to_dict(), stm_strategy=settings.stm_strategy,
+                       memory_items={"facts": len(self.memory.facts(resident_id)),
+                                     "episodes": len(self.memory.all_episodes(resident_id))})
+        if not self.restored:
+            # A new session replaces the previous session's state file at once: a session's transcript is kept
+            # only until the resident's next session starts (long-term memory keeps what lasts).
+            self._persist()
 
     def _catalog(self) -> dict:
         catalog = {}
@@ -181,7 +196,7 @@ class ConversationManager:
             slots = {s["code"]: (s["start"], s["end"]) for s in
                      self.conn.execute("SELECT * FROM amenity_slots WHERE amenity_id = ?", (a["amenity_id"],))}
             catalog[a["amenity_id"]] = {"name": a["name"], "fee_inr": a["fee_inr"], "paid": bool(a["paid"]),
-                                        "slots": slots}
+                                        "capacity": a["capacity_people"], "slots": slots}
         return catalog
 
     def close(self) -> None:
@@ -199,12 +214,24 @@ class ConversationManager:
         st.history.append({"turn": st.turn, "role": "user", "text": text})
         resumed = self._resume_in_flight()
         nlu = self.understander.understand(text, st, self.clock.now(), self.memory.facts(self.resident_id))
+        nlu = self._reinterpret(nlu, text)
+        self._note_request(nlu, text)
         decision = route(nlu, st)
+        others = self._other_residents(text)
+        if others and decision.pattern not in ("confirm_pending", "memory_consent"):
+            # Rule R5 in code: a request about another flat or resident is refused before any tool runs.
+            decision = RouteDecision("router_refusal", "names another flat or resident: other residents' data is "
+                                                       "never looked up or shared (rule R5)")
+            self.log.write("privacy_guard", stage="understand",
+                           component="conversation_manager.ConversationManager._other_residents", named=others)
+        self.turn_reason = decision.reason
         self.log.write("route", stage="understand", component="router.route", pattern=decision.pattern,
                        reason=decision.reason, intents=nlu.names(), confirmation=nlu.confirmation,
                        out_of_scope=nlu.out_of_scope)
         reply = getattr(self, f"_do_{decision.pattern}")(text, nlu, resumed)
         st.history.append({"turn": st.turn, "role": "assistant", "text": reply.text})
+        self._learn_from_results()
+        self.stm.after_turn(st)
         self._save("end_of_turn")
         stats = self._turn_stats()
         self.log.write("turn_summary", stage="summary", component="conversation_manager.ConversationManager.handle_turn",
@@ -222,9 +249,22 @@ class ConversationManager:
 
     def _save(self, reason: str) -> None:
         self._persist()
-        self.log.write("state_saved", stage="state", component="state.StateStore.save", reason=reason,
-                       pending=[(a.action_id, a.tool, a.status) for a in self.state.actions()],
-                       frame=self.state.frame, breakers=self.state.breakers)
+        st = self.state
+        fields = {"pending": [(a.action_id, a.tool, a.status) for a in st.actions()], "frame": st.frame,
+                  "breakers": st.breakers}
+        if reason == "end_of_turn":
+            # A snapshot of the whole conversation state after the turn (personal details are masked by the log).
+            fields["snapshot"] = {
+                "turn": st.turn, "history_messages": len(st.history),
+                "pending": [{"id": a.action_id, "tool": a.tool, "args": a.args, "status": a.status,
+                             "idempotency_key": a.idempotency_key} for a in st.actions()],
+                "consent_request": {"key": st.consent_request["key"]} if st.consent_request else None,
+                "notes": notes_for_log(st), "notes_text": render_notes(st, self.catalog), "focus": st.focus,
+                "summary": st.summary or None, "summary_upto": st.summary_upto,
+                "observations": [{"turn": o["turn"], "tool": o["tool"], "status": o["status"]}
+                                 for o in st.observations],
+                "tool_calls": st.tool_calls}
+        self.log.write("state_saved", stage="state", component="state.StateStore.save", reason=reason, **fields)
 
     def _persist(self) -> None:
         self.state.breakers = self.breaker.to_dict()
@@ -235,8 +275,128 @@ class ConversationManager:
         return {i for r in results if r["status"] == "DONE" for i in ID_PATTERN.findall(json.dumps(r))}
 
     def _recent(self) -> list[dict]:
-        n = self.settings.history_window_messages
-        return self.state.history[-(n + 1):-1]
+        return self.stm.history(self.state)
+
+    def _stm(self, notes: bool = True) -> dict:
+        """The short-term memory for a reply: the earlier messages the strategy keeps, and its notes or summary.
+        Replies that only report this turn's changes or ask to confirm one get no notes (the model would recite
+        them)."""
+        return {"history": self._recent(), "notes": self.stm.notes_text(self.state) if notes else "",
+                "notes_title": self.stm.notes_title}
+
+    # ------------------------------------------------------------------ memory kept by code
+    def _reinterpret(self, nlu, text: str):
+        """Three readings of the understand step that the session context corrects (it sees neither the session
+        notes nor what the resident did not say), logged as nlu_reinterpreted:
+        * a question whether a slot is free, also read as a booking ("Is the clubhouse free on Saturday? It's for a
+          party"): without booking words only the check stays, so ServiceMate answers and offers to book instead of
+          asking to confirm a booking the resident did not ask for;
+        * a guest count for the booking in focus, read as a new booking request ("we'll be about 40 guests" right
+          after the party was booked): a request that adds nothing to the booking in focus becomes information
+          about it;
+        * a cancellation read as a move ("cancel the one on the 19th then", after a reply that said a booking must
+          be cancelled to make room): a message that says cancel, names the booking and has no word for moving or
+          booking asks only for the cancellation; a new booking is the resident's next request."""
+        if BOOKING_WORDS.search(text):
+            return nlu
+        moves = [i for i in nlu.intents if i.name == "reschedule_booking"]
+        if moves and CANCEL_WORDS.search(text) and not MOVE_WORDS.search(text):
+            ids = [i for i in ID_PATTERN.findall(text.upper()) if i.startswith("BK-")]
+            days = find_dates(text, self.clock.today())
+            ref = ids[0] if ids else {"date": days[0].isoformat()} if days else None
+            if ref:
+                kept = [i for i in nlu.intents if i.name != "reschedule_booking"] + \
+                       [Intent("cancel_booking", {"booking_ref": ref})]
+                self.log.write("nlu_reinterpreted", stage="understand",
+                               component="conversation_manager.ConversationManager._reinterpret",
+                               before=nlu.names(), after=[i.name for i in kept],
+                               reason="a cancellation of the booking named, not a move")
+                nlu.intents = kept
+                return nlu
+        checks = [i for i in nlu.intents if i.name == "check_availability"]
+        kept = [i for i in nlu.intents if not (
+            i.name == "book_amenity" and any(all(c.slots.get(k) == i.slots.get(k) for k in ("amenity", "date", "slot"))
+                                             for c in checks))]
+        reason = "a question whether the slot is free, not a booking request"
+        focus = self.stm.focus_booking(self.state)
+        said = GUEST_COUNT.search(text)
+        added = []
+        if len(kept) == len(nlu.intents) and focus and said:
+            kept = [i for i in nlu.intents if not (
+                i.name in ("book_amenity", "check_availability") and i.missing and
+                all(i.slots.get(k) in (None, focus.get(k)) for k in ("amenity", "date", "slot")))]
+            added = [Intent("provide_info", {"guest_count": int(said.group(1))})]
+            reason = "guest count for the booking in focus, not a new booking"
+        if len(kept) == len(nlu.intents):
+            return nlu
+        if "purpose" in next((i.slots for i in nlu.intents if i.name == "book_amenity"), {}):
+            for c in checks:
+                c.slots.setdefault("purpose", next(i.slots["purpose"] for i in nlu.intents
+                                                   if i.name == "book_amenity"))
+        self.log.write("nlu_reinterpreted", stage="understand",
+                       component="conversation_manager.ConversationManager._reinterpret",
+                       before=nlu.names(), after=[i.name for i in kept + added], reason=reason)
+        nlu.intents = kept + added
+        return nlu
+
+    def _other_residents(self, text: str) -> list[str]:
+        """Flats and residents named in the message that are not the logged-in resident's own."""
+        flats = set(FLAT_PATTERN.findall(text.upper())) - {self.flat_id}
+        words = set(re.findall(r"[a-z]+", text.lower()))
+        names = [r["name"] for r in self.conn.execute("SELECT resident_id, name FROM residents")
+                 if r["resident_id"] != self.resident_id and
+                 any(p.lower() in words for p in r["name"].split() if len(p) > 2)]
+        return sorted(flats) + names
+
+    def _note_request(self, nlu, text: str) -> None:
+        """Session notes from what the resident said (purpose of a booking, guest count). Details said after the
+        booking was made are added to that booking's episode in long-term memory too."""
+        changed = self.stm.note_request(self.state, nlu, text)
+        if not changed:
+            return
+        self.log.write("notes_updated", stage="state", component="short_term.ShortTermMemory.note_request",
+                       notes=[self.state.notes[k] for k in changed])
+        booking = self.stm.focus_booking(self.state)
+        episode = self.memory.episode(self.resident_id, booking["booking_id"]) \
+            if booking and booking.get("booking_id") else None
+        said = {k: booking[k] for k in ("purpose", "guests") if episode and booking.get(k) and
+                episode["data"].get(k) != booking[k]}
+        if said:
+            updated = self.memory.annotate(self.resident_id, booking["booking_id"], **said)
+            self.log.write("memory_write", stage="state", component="memory.MemoryStore.annotate",
+                           kind="booking", ref=booking["booking_id"], added=sorted(said), text=updated["text"])
+
+    def _learn_from_results(self) -> None:
+        """Keep long-term episodes current with what this turn's tool results show about their records: a complaint
+        resolved by the society office, a booking cancelled elsewhere. Records ServiceMate never handled are not
+        stored; they are read fresh from the society records when needed."""
+        today = self.clock.today()
+        for o in [o for o in self.state.observations if o["turn"] == self.state.turn and o["status"] == "OK"]:
+            result = o.get("result") or {}
+            complaints = result.get("complaints") or ([result] if o["tool"] == "get_complaint_status" else [])
+            for c in complaints:
+                known = self.memory.episode(self.resident_id, c.get("complaint_id") or "")
+                if known and known["status"] != "RESOLVED" and c.get("resolved"):
+                    done = self.memory.record_event(self.resident_id, today, "complaint", "RESOLVED",
+                                                    {"resolved": c["resolved"], "resolution": c.get("resolution")},
+                                                    ref=c["complaint_id"])
+                    self.log.write("memory_write", stage="state", component="memory.MemoryStore.record_event",
+                                   kind="complaint", ref=c["complaint_id"], status="RESOLVED", text=done["text"],
+                                   learned_from=o["tool"])
+            for b in result.get("bookings") or []:
+                known = self.memory.episode(self.resident_id, b.get("booking_id") or "")
+                if known and known["status"] == "BOOKED" and b.get("status") == "CANCELLED":
+                    done = self.memory.record_event(self.resident_id, today, "booking", "CANCELLED",
+                                                    {"cancelled_on": today.isoformat()}, ref=b["booking_id"])
+                    self.log.write("memory_write", stage="state", component="memory.MemoryStore.record_event",
+                                   kind="booking", ref=b["booking_id"], status="CANCELLED", text=done["text"],
+                                   learned_from=o["tool"])
+
+    def _when(self, amenity: str, slot: str) -> str:
+        start, end = self.catalog[amenity]["slots"].get(slot, ("", ""))
+        if amenity == "GUEST_ROOM":
+            return f"night (check-in {start})"
+        return f"{start}-{end}" if amenity == "BADMINTON" else f"{slot} {start}-{end}"
 
     # ------------------------------------------------------------------ changes
     def _resume_in_flight(self) -> list[dict]:
@@ -279,6 +439,10 @@ class ConversationManager:
             self.state.put_action(a)
             results.append(self._action_fact(a))
             self._save("after_change")
+        changed = self.stm.note_actions(self.state, actions)
+        if changed:
+            self.log.write("notes_updated", stage="state", component="short_term.ShortTermMemory.note_actions",
+                           notes=[self.state.notes[k] for k in changed])
         return results
 
     @staticmethod
@@ -290,22 +454,37 @@ class ConversationManager:
                 **({"note": result.get("reason")} if "reason" in result else {})}
 
     def _remember_action(self, a: PendingAction, outcome) -> None:
+        """Long-term memory of a confirmed change: one episode per booking or ticket, updated when it changes, with
+        what the resident said about it (purpose, guests). A change that could not run because a service was down
+        is kept as its own episode, for a follow-up in a later session."""
         today = self.clock.today()
-        purpose = f" for {a.context['purpose']}" if a.context.get("purpose") else ""
         data = outcome.data or {}
-        if outcome.ok and a.tool == "book_amenity":
-            text = f"{_past(a.summary)}{purpose} - booking {data.get('booking_id')}"
-        elif outcome.ok and a.tool == "cancel_booking":
-            text = f"{_past(a.summary)}"
+        said = {k: a.context[k] for k in ("purpose", "guests") if a.context.get(k)}
+        if outcome.ok and a.tool in ("book_amenity", "cancel_booking"):
+            amenity = data.get("amenity") or a.args.get("amenity")
+            fields = {"what": self.catalog[amenity]["name"].lower(), "day": data.get("day"),
+                      "time": self._when(amenity, data.get("slot") or a.args.get("slot")), **said}
+            if a.tool == "book_amenity":
+                fields["booked_on"] = today.isoformat()
+            else:
+                fields["cancelled_on"] = today.isoformat()
+            done = self.memory.record_event(self.resident_id, today, "booking",
+                                            "BOOKED" if a.tool == "book_amenity" else "CANCELLED", fields,
+                                            ref=data["booking_id"], event_date=data.get("date"))
         elif outcome.ok and a.tool == "raise_complaint":
-            text = f"{_past(a.summary)} - ticket {data.get('complaint_id')}, visit by {data.get('visit_by')}"
+            done = self.memory.record_event(self.resident_id, today, "complaint", "RAISED",
+                                            {"category": data.get("category"), "description": data.get("description"),
+                                             "location": data.get("location"), "raised_on": today.isoformat(),
+                                             "visit_by": data.get("visit_by")}, ref=data["complaint_id"])
         elif outcome.status == "UNAVAILABLE":
-            text = f"Could not {a.summary}{purpose}: the service was unavailable (pending follow-up)"
+            system = SYSTEM_NAMES.get(a.tool, ("system", ""))[0]
+            done = self.memory.record_event(self.resident_id, today, "failed_request", "NOT_DONE",
+                                            {"action": a.summary, "on": today.isoformat(),
+                                             "reason": f"the {system} was not responding", **said})
         else:
             return
-        kind = "failed_request" if outcome.status == "UNAVAILABLE" else a.tool
-        self.memory.add_episode(self.resident_id, today, kind, text, {"action_id": a.action_id})
-        self.log.write("memory_write", stage="act", component="memory.MemoryStore.add_episode", kind=kind, text=text)
+        self.log.write("memory_write", stage="act", component="memory.MemoryStore.record_event", kind=done["kind"],
+                       ref=done["ref"], status=done["status"], text=done["text"], updated=done["updated"])
 
     def _results_text(self, results: list[dict]) -> str:
         lines = []
@@ -327,14 +506,28 @@ class ConversationManager:
     def _with_resumed(self, text: str, resumed: list[dict]) -> str:
         return f"{self._results_text(resumed)} {text}".strip() if resumed else text
 
-    def _claim_check(self, results: list[dict] = ()):
+    def _claim_check(self, results: list[dict] = (), known_text: str = ""):
         """Reply check for turns that ran or resumed changes: every success claim must be backed by a change done in
-        this session (or name a record a tool returned in this turn)."""
+        this session (or name a record a tool returned in this turn, or one in `known_text`: saved memory records
+        only changes that succeeded)."""
         done = [{"tool": a.tool, "args": a.args, "result": (a.result or {}).get("result", {})}
                 for a in self.state.actions("DONE")]
         known = {i for r in results if r.get("status") == "OK" for i in ID_PATTERN.findall(json.dumps(r.get("result")))}
+        known |= set(ID_PATTERN.findall(known_text))
         today = self.clock.today()
         return lambda text: unverified_claims(text, done, today, known)
+
+    def _guard(self, results: list[dict] = (), known_text: str = "", changes_ran: bool = False) -> dict:
+        """Claim guard for answers and small talk. Once a change has been made in the session, a statement about it
+        ("your party booking BK-0008 is confirmed") is true, so the responder's blunt rule (no change in this turn, no
+        success claim) gets the IDs of every change of the session, and each claim is checked against those changes
+        instead. Otherwise the guard is the one of Task 3: the precise check only in a turn that ran or resumed
+        changes (changes_ran). Run on every answer, it would also reject a true status statement about a booking from
+        an earlier session that a tool has just listed ("This is confirmed"), because the clause names no ID."""
+        session = {i for a in self.state.actions("DONE") for i in ID_PATTERN.findall(json.dumps(a.result or {}))}
+        done = self._done_ids(results) | session
+        return {"done_ids": done,
+                "claim_check": self._claim_check(results, known_text) if session or changes_ran else None}
 
     # ------------------------------------------------------------------ pattern handlers
     def _do_confirm_pending(self, text, nlu, resumed):
@@ -360,7 +553,7 @@ class ConversationManager:
             seed = [{"turn": self.state.turn, "tool": a.tool, "args": a.args, **(a.result or {})} for a in failed]
             return self._agent_reply(text, nlu, resumed, seed=seed, executed=results)
         return self.responder.compose(kind="action_result", user_text=text, facts={"actions": results},
-                                      history=self._recent(), done_ids=self._done_ids(results),
+                                      **self._stm(notes=False), done_ids=self._done_ids(results),
                                       fallback=self._results_text(results), component=component,
                                       claim_check=self._claim_check())
 
@@ -381,7 +574,14 @@ class ConversationManager:
                                        "conversation_manager.ConversationManager._do_memory_consent")
 
     def _do_router_refusal(self, text, nlu, resumed):
+        component = "conversation_manager.ConversationManager._do_router_refusal"
         exception = "policy_exception" in nlu.names()
+        if "another flat or resident" in getattr(self, "turn_reason", ""):
+            # A fixed reply, so the refusal cannot repeat the other resident's name or flat back.
+            return self.responder.template("refuse", self._with_resumed(
+                "Sorry, I can't look up or share other residents' bookings, names or contact details. I can only "
+                "help with your own flat's bookings, dues and complaints; the society office (Mon-Sat 10:00-18:00) "
+                "handles other enquiries.", resumed), component)
         facts = {"why": "ServiceMate cannot make exceptions to society rules, waive fees or mark bills as paid"
                  if exception else "this request is outside the housing-society helpdesk",
                  "can_help_with": CAPABILITIES}
@@ -389,9 +589,9 @@ class ConversationManager:
                     "office (Mon-Sat 10:00-18:00) can help with questions about your account." if exception else
                     "Sorry, that's outside what I can help with. I can help with amenity bookings, maintenance dues, "
                     "complaints and society information.")
-        return self.responder.compose(kind="refuse", user_text=text, facts=facts, history=self._recent(),
+        return self.responder.compose(kind="refuse", user_text=text, facts=facts, **self._stm(),
                                       done_ids=self._done_ids(resumed), fallback=fallback, tools_called=bool(resumed),
-                                      component="conversation_manager.ConversationManager._do_router_refusal")
+                                      component=component)
 
     def _do_rule_refusal(self, text, nlu, resumed):
         issue = next(x for x in nlu.issues if x["code"] in ("OUT_OF_WINDOW", "PAST_DATE"))
@@ -428,6 +628,14 @@ class ConversationManager:
 
     def _do_memory_op(self, text, nlu, resumed):
         component = "conversation_manager.ConversationManager._do_memory_op"
+        if all(i.name == "recall_memory" and not i.slots.get("key") for i in nlu.intents) and \
+                not GENERIC_RECALL.search(text):
+            # A specific question about this chat ("what time does the party start?") that the understand step
+            # labelled as a recall of saved memory: the reply step answers it from short-term and saved memory.
+            self.log.write("plan", stage="plan", component=component,
+                           note="specific question, not 'what do you remember about me': answered by the reply step "
+                                "from short-term and saved memory")
+            return self._do_small_talk(text, nlu, resumed)
         facts = self.memory.facts(self.resident_id)
         parts = []
         for intent in nlu.intents:
@@ -455,37 +663,47 @@ class ConversationManager:
                     parts.append("Which detail would you like me to forget?")
                     continue
                 result = self.memory.forget(self.resident_id, key)
-                scrubbed = self._scrub_session(result["value"]) if result["value"] else 0
+                # The value also goes from this session's state: transcript, notes, summary, tool results.
+                scrubbed = self.states.scrub(self.state, result["value"]) if result["value"] else 0
                 self.log.write("memory_forget", stage="act", component="memory.MemoryStore.forget", key=key,
                                removed=result["removed"], episodes_scrubbed=result["episodes_scrubbed"],
-                               session_mentions_scrubbed=scrubbed)
+                               state_mentions_scrubbed=scrubbed)
                 parts.append(f"Done, I've deleted your saved {label}." if result["removed"] else
                              f"I don't have a saved {label}.")
             elif intent.name == "recall_memory":
                 parts.append(self._recall_text(key))
         return self.responder.template("memory", self._with_resumed(" ".join(parts), resumed), component)
 
-    def _scrub_session(self, value: str) -> int:
-        count = 0
-        for message in self.state.history:
-            if value.lower() in message["text"].lower():
-                message["text"] = re.sub(re.escape(value), "[forgotten]", message["text"], flags=re.I)
-                count += 1
-        return count
-
     def _recall_text(self, key: str | None) -> str:
+        """"What do you remember about me?" is answered by code from the memory store, so the answer is exactly what
+        is stored: every fact with its dates, the bookings still to come, then the other events, newest first."""
         facts = self.memory.facts(self.resident_id)
         if key:
             label = FACT_LABELS.get(key, key)
             return f"Your saved {label} is {facts[key]['value']}." if key in facts else f"I don't have a saved {label}."
-        lines = [f"your {FACT_LABELS.get(k, k)} is {v['value']} (saved {fmt_day(v['updated_on'])})"
-                 for k, v in facts.items()]
-        lines += [f"on {fmt_day(e['date'])}: {e['text']}" for e in
-                  self.memory.episodes(self.resident_id, k=6, today=self.clock.today())]
-        if not lines:
+        today = self.clock.today().isoformat()
+        sentences = []
+        saved = []
+        for k, v in facts.items():
+            since = f"saved {short_day(v['saved_on'])}" + \
+                    (f", changed {short_day(v['updated_on'])}" if v["updated_on"] != v["saved_on"] else "")
+            saved.append(f"your {FACT_LABELS.get(k, k)} is {v['value']} ({since})")
+        if saved:
+            sentences.append("Here is what I remember about you: " + "; ".join(saved) + ".")
+        episodes = self.memory.all_episodes(self.resident_id)
+        upcoming = sorted([e for e in episodes if e["kind"] == "booking" and e["status"] == "BOOKED" and
+                           (e["event_date"] or "") >= today], key=lambda e: e["event_date"])
+        earlier = [e for e in episodes if e not in upcoming][:10]
+        if upcoming:
+            sentences.append("Coming up: " + " ".join(f"{e['text']}." for e in upcoming))
+        if earlier:
+            sentences.append("Earlier: " + " ".join(f"{e['text']}." for e in earlier))
+        if not sentences:
             return ("I don't have any saved preferences or personal details about you. I can still look up your "
                     "flat's bookings, bills and complaints from the society records.")
-        return "Here is what I remember: " + "; ".join(lines) + ". You can ask me to forget any of it."
+        if not saved:
+            sentences.insert(0, "I don't have any saved preferences or personal details about you.")
+        return " ".join(sentences) + " You can ask me to forget any of it."
 
     def _do_slot_filling(self, text, nlu, resumed):
         component = "conversation_manager.ConversationManager._do_slot_filling"
@@ -567,12 +785,11 @@ class ConversationManager:
         facts = {"findings": findings(results), "results": [{k: v for k, v in r.items() if k != "turn"} for r in results]}
         if resumed:
             facts["resumed_actions"] = resumed
-        return self.responder.compose(kind="answer", user_text=text, facts=facts, history=self._recent(),
-                                      done_ids=self._done_ids(resumed), component=component,
+        return self.responder.compose(kind="answer", user_text=text, facts=facts, **self._stm(),
+                                      **self._guard(resumed + results, changes_ran=bool(resumed)), component=component,
                                       fallback=self._with_resumed("Sorry, I couldn't put that answer together "
                                                                   "reliably. Please ask again or contact the society "
-                                                                  "office.", resumed),
-                                      claim_check=self._claim_check(results) if resumed else None)
+                                                                  "office.", resumed))
 
     @staticmethod
     def _match_complaint(complaints: list[dict], hint: str) -> str | None:
@@ -592,9 +809,12 @@ class ConversationManager:
                      component: str = "conversation_manager.ConversationManager._do_react_agent"):
         """Run the agent (ReAct loop or plan-once baseline) and turn its result into a reply. `seed` and `executed`
         are set when the agent re-plans after a failed confirmed change or a failed direct read."""
-        memory_text = self.memory.as_text(self.resident_id, query=text, k=3, today=self.clock.today())
+        memory_text = self.memory.as_text(self.resident_id, query=text, k=self.settings.memory_episodes_k,
+                                          today=self.clock.today(), before=self.clock.today())
         result = self.agent.run(user_text=text, nlu=nlu, state=self.state, now=self.clock.now(),
-                                memory_text=memory_text, flat_id=self.flat_id, **({"seed": seed} if seed else {}))
+                                memory_text=memory_text, flat_id=self.flat_id, history=self.stm.history_text(self.state),
+                                notes=self.stm.notes_text(self.state), notes_title=self.stm.notes_title,
+                                **({"seed": seed} if seed else {}))
         self.state.frame = None
         self.log.write("agent_result", stage="plan", component=f"{type(self.agent).__module__.split('.')[-1]}."
                                                                f"{type(self.agent).__name__}.run",
@@ -623,11 +843,15 @@ class ConversationManager:
                 next_night = follows_booking and p["tool"] == "book_amenity" and \
                     p["args"]["amenity"] == prev["args"]["amenity"] == "GUEST_ROOM" and \
                     p["args"]["date"] == _next_day(prev["args"]["date"])
+                # What the resident said about this booking earlier in the session (its purpose, the guests) goes
+                # with it into long-term memory.
+                said = self.stm.booking_context(self.state, p["args"]) if p["tool"] == "book_amenity" else {}
+                if purpose and p["tool"] == "book_amenity":
+                    said["purpose"] = clean_purpose(str(purpose))
                 action = PendingAction(self.state.new_action_id(), p["tool"], p["args"], p["summary"],
                                        depends_on_previous=(p["tool"] == "cancel_booking" and follows_booking) or
                                        next_night,
-                                       created_turn=self.state.turn,
-                                       context={"purpose": purpose} if purpose else {})
+                                       created_turn=self.state.turn, context=said)
                 self.state.put_action(action)
                 actions.append(action)
             self.log.write("pending_created", stage="plan", component=component,
@@ -636,7 +860,7 @@ class ConversationManager:
             self._save("pending_created")
             facts["about_to_ask"] = [a.summary for a in actions]
             return self.responder.compose(kind="ask_confirmation", user_text=text, facts=facts,
-                                          history=self._recent(), done_ids=done_ids,
+                                          **self._stm(notes=False), done_ids=done_ids,
                                           component=component, fallback=self._with_resumed("I've checked the details.",
                                                                                            resumed),
                                           suffix=confirmation_question(actions))
@@ -646,9 +870,11 @@ class ConversationManager:
         else:
             fallback = self._with_resumed("Sorry, I couldn't complete that request, and nothing was changed. Please "
                                           "try again or contact the society office (Mon-Sat 10:00-18:00).", resumed)
-        check = self._claim_check(result.observations) if executed is not None or resumed else None
-        return self.responder.compose(kind=kind, user_text=text, facts=facts, history=self._recent(),
-                                      done_ids=done_ids, fallback=fallback, component=component, claim_check=check)
+        return self.responder.compose(kind=kind, user_text=text, facts=facts, **self._stm(),
+                                      **self._guard((executed if executed is not None else resumed) +
+                                                    result.observations, memory_text,
+                                                    changes_ran=executed is not None or bool(resumed)),
+                                      fallback=fallback, component=component)
 
     def _do_small_talk(self, text, nlu, resumed):
         component = "conversation_manager.ConversationManager._do_small_talk"
@@ -672,11 +898,22 @@ class ConversationManager:
                        f"{(done[-1].result or {}).get('result', {}).get('booking_id') or (done[-1].result or {}).get('result', {}).get('complaint_id')}."
                        if done else "There's nothing waiting for your confirmation right now. What would you like to do?")
             return self.responder.template("small_talk", self._with_resumed(message, resumed), component)
-        facts = {"saved_memory": self.memory.as_text(self.resident_id, query=text, k=3, today=self.clock.today()),
-                 "can_help_with": CAPABILITIES}
+        facts = {"can_help_with": CAPABILITIES}
         if resumed:
             facts["resumed_actions"] = resumed
-        return self.responder.compose(kind="small_talk", user_text=text, facts=facts, history=self._recent(),
-                                      done_ids=self._done_ids(resumed), tools_called=bool(resumed),
-                                      component=component,
+        guests = next((int(i.slots["guest_count"]) for i in nlu.intents
+                       if i.name == "provide_info" and i.slots.get("guest_count")), None)
+        booking = self.stm.focus_booking(self.state)
+        if guests and booking:
+            # The guest count is checked against the amenity's capacity by code, not left to the model.
+            capacity = self.catalog.get(booking["amenity"], {}).get("capacity")
+            facts["guest_count"] = {"guests": guests, "for_booking": render_note(booking, self.catalog),
+                                    **({"capacity_people": capacity, "within_capacity": guests <= capacity}
+                                       if capacity else {})}
+        memory_text = self.memory.as_text(self.resident_id, query=text, k=self.settings.memory_episodes_k,
+                                          today=self.clock.today(), before=self.clock.today())
+        return self.responder.compose(kind="small_talk", user_text=text, facts=facts, **self._stm(),
+                                      memory=memory_text,
+                                      **self._guard(resumed, memory_text, changes_ran=bool(resumed)),
+                                      tools_called=bool(resumed), component=component,
                                       fallback=self._with_resumed("How can I help you today?", resumed))

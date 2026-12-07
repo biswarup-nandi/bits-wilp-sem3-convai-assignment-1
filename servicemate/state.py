@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -31,6 +32,12 @@ class PendingAction:
 
 @dataclass
 class ConversationState:
+    """Everything ServiceMate knows about the current session, kept outside the LLM and saved after every step:
+    the transcript (history), the open request still missing details (frame), changes waiting for a yes or being run
+    (pending, with idempotency keys), recent tool results (observations), circuit breakers and call counters, a
+    preference waiting for consent, and the short-term memory kept by code: session notes about the bookings and
+    tickets of this session, the subject in focus, and the running summary (summary strategy only)."""
+
     session_id: str
     resident_id: str
     flat_id: str
@@ -44,6 +51,10 @@ class ConversationState:
     tool_calls: dict = field(default_factory=dict)
     consent_request: dict | None = None
     action_seq: int = 0
+    notes: dict = field(default_factory=dict)
+    focus: str | None = None
+    summary: str = ""
+    summary_upto: int = 0
 
     def actions(self, *statuses: str) -> list[PendingAction]:
         items = [PendingAction(**p) for p in self.pending]
@@ -98,14 +109,16 @@ class StateStore:
                     raise
                 time.sleep(0.05 * attempt)
 
-    def scrub(self, resident_id: str, value: str, replacement: str = "[forgotten]") -> int:
-        """Remove a forgotten value from the saved state file (short-term memory)."""
-        path = self.path(resident_id)
-        if not path.exists() or not value:
+    def scrub(self, state: ConversationState, value: str, replacement: str = "[forgotten]") -> int:
+        """Remove a forgotten value from every field of the conversation state (transcript, session notes, summary,
+        tool results, open request) and save it at once. Returns the number of places it was found."""
+        if not value:
             return 0
-        text = path.read_text(encoding="utf-8")
-        count = text.lower().count(value.lower())
-        if count:
-            import re
-            path.write_text(re.sub(re.escape(value), replacement, text, flags=re.I), encoding="utf-8")
-        return count
+        pattern = re.compile(re.escape(value), re.I)
+        text = json.dumps(asdict(state), ensure_ascii=False)
+        found = len(pattern.findall(text))
+        if found:
+            for key, item in json.loads(pattern.sub(replacement, text)).items():
+                setattr(state, key, item)
+            self.save(state)
+        return found

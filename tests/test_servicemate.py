@@ -9,21 +9,24 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from servicemate.agent import incomplete, precheck  # noqa: E402
-from servicemate.case_eval import TurnLog, _refused, match_db  # noqa: E402
+from servicemate.agent import check_proposals, incomplete, precheck  # noqa: E402
+from servicemate.case_eval import CaseRun, TurnLog, _memory_checks, _refused, match_db  # noqa: E402
 from servicemate.claims import success_claims, unverified_claims  # noqa: E402
 from servicemate.config import Settings  # noqa: E402
-from servicemate.context import ContextBuilder, load_prompts  # noqa: E402
+from servicemate.context import ContextBuilder, Part, load_prompts  # noqa: E402
 from servicemate.conversation_manager import ConversationManager, make_log  # noqa: E402
 from servicemate.dates import FrozenClock, find_dates, find_times  # noqa: E402
 from servicemate.db import connect, create_database  # noqa: E402
 from servicemate.evaluation import score_turn  # noqa: E402
 from servicemate.event_log import EventLog, Redactor  # noqa: E402
 from servicemate.llm import ScriptedLLM  # noqa: E402
+from servicemate.memory import MemoryStore, rank_episodes  # noqa: E402
 from servicemate.nlu import Intent, NLUResult, Understander, extract_json  # noqa: E402
 from servicemate.reliability import CircuitBreaker, FaultInjector, SimulatedCrash, ToolExecutor  # noqa: E402
 from servicemate.responder import Responder  # noqa: E402
 from servicemate.router import route  # noqa: E402
+from servicemate.privacy import scan_stores  # noqa: E402
+from servicemate.short_term import ShortTermMemory, clean_purpose  # noqa: E402
 from servicemate.state import AWAITING, ConversationState, PendingAction  # noqa: E402
 from servicemate.tools import ToolContext, ToolError, ToolRegistry  # noqa: E402
 
@@ -706,3 +709,314 @@ def test_refusals_are_read_from_the_logged_decision_not_the_wording():
         "amenity": "CLUBHOUSE", "monthly_used": 2, "monthly_cap": 2}}}
     book = [{"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "date": "2026-12-27"}}]
     assert _refused(turn(book, [capped], {"kind": "answer", "blocked": []}))  # BR-02: the monthly limit
+
+
+# ------------------------------------------------------------------------------------------------ Task 4: memory
+def _nlu(*intents, confirmation=None):
+    return {"intents": [{"name": n, "slots": s} for n, s in intents], "confirmation": confirmation,
+            "out_of_scope": False}
+
+
+def test_a_changed_fact_replaces_the_old_value_everywhere(tmp_path):
+    memory = MemoryStore(tmp_path / "memory.db")
+    memory.set_fact("R001", "preferred_slot", "EVENING", date(2026, 12, 1))
+    assert memory.set_fact("R001", "preferred_slot", "MORNING", date(2026, 12, 8)) == "EVENING"
+    assert memory.facts("R001")["preferred_slot"] == {"value": "MORNING", "saved_on": "2026-12-01",
+                                                      "updated_on": "2026-12-08"}
+    memory.conn.close()
+    assert b"EVENING" not in (tmp_path / "memory.db").read_bytes()  # secure_delete: no old copy in the file
+
+
+def test_one_episode_per_booking_is_updated_when_the_booking_changes(tmp_path):
+    memory = MemoryStore(tmp_path / "memory.db")
+    booking = {"what": "clubhouse hall", "day": "Sat 19 Dec 2026", "time": "MORNING 09:00-13:00",
+               "purpose": "kitty party", "booked_on": "2026-12-08"}
+    memory.record_event("R001", date(2026, 12, 8), "booking", "BOOKED", booking, ref="BK-0010", event_date="2026-12-19")
+    memory.record_event("R001", date(2026, 12, 15), "booking", "CANCELLED", {"cancelled_on": "2026-12-15"},
+                        ref="BK-0010")
+    [episode] = memory.all_episodes("R001")
+    assert episode["status"] == "CANCELLED" and episode["happened_on"] == "2026-12-15"
+    assert episode["text"] == ("Clubhouse hall on Sat 19 Dec 2026, MORNING 09:00-13:00 for kitty party (BK-0010, "
+                               "booked on 8 Dec, cancelled on 15 Dec)")
+    assert memory.all_episodes("R006") == []
+
+
+def test_ranking_puts_matching_and_upcoming_events_first(tmp_path):
+    memory = MemoryStore(tmp_path / "memory.db")
+    events = [("BK-0008", "2026-12-01", "2026-12-05", "EVENING 18:00-22:00", "daughter's 7th birthday party"),
+              ("BK-0009", "2026-12-01", "2026-12-02", "07:00-08:00", None),
+              ("BK-0010", "2026-12-08", "2026-12-19", "MORNING 09:00-13:00", "kitty party")]
+    for ref, on, day, time, purpose in events:
+        memory.record_event("R001", date.fromisoformat(on), "booking", "BOOKED",
+                            {"what": "clubhouse hall", "day": day, "time": time, "purpose": purpose, "booked_on": on},
+                            ref=ref, event_date=day)
+    episodes = memory.all_episodes("R001")
+    today = date(2026, 12, 15)
+    assert rank_episodes(episodes, "Okay, cancel the one on the 19th then", today, 1)[0]["ref"] == "BK-0010"
+    assert rank_episodes(episodes, "How many guests came to my daughter's birthday party?", today, 1)[0]["ref"] == \
+        "BK-0008"
+    assert rank_episodes(episodes, "Hello", today, 1)[0]["ref"] == "BK-0010"  # upcoming beats past
+    assert rank_episodes(episodes, "What was the clubhouse booking for my daughter?", date(2026, 12, 22), 1)[0][
+        "ref"] == "BK-0008"  # a possessive in the stored text matches the plain word
+    # A prompt shows only earlier sessions' events; this session's are in its short-term memory.
+    assert "BK-0010" not in memory.as_text("R001", "Hello", 3, date(2026, 12, 8), before=date(2026, 12, 8))
+
+
+def test_purpose_and_guest_count_said_in_the_session_reach_the_booking_episode(tmp_path):
+    slot = {"amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "EVENING"}
+    fits = "Your booking is confirmed, and 40 guests is within the 60-person limit."
+    never_done = "I've also raised a plumbing complaint for you."
+    llm = ScriptedLLM([_nlu(("check_availability", {**slot, "purpose": "for my daughter's 7th birthday party"})),
+                       "The clubhouse hall is free on Saturday evening.",
+                       _nlu(("book_amenity", slot)),
+                       {"thought": "free, book it", "propose": [{"tool": "book_amenity", "args": slot}]},
+                       "I checked the slot and your dues.",
+                       _nlu(confirmation="yes"), "Booked: BK-0008.",
+                       _nlu(("provide_info", {"guest_count": 40})), fits,
+                       _nlu(("goodbye", {})), never_done, never_done])
+    manager = _manager(tmp_path, llm, start="2026-12-01T18:30", resident="R001", case_id="RC-S1")
+    manager.handle_turn("Is the clubhouse free this Saturday evening? It's for my daughter's 7th birthday party.")
+    manager.handle_turn("Great, please book it.")
+    manager.handle_turn("Yes, confirm.")
+    # A true statement about the booking made earlier in the session passes the claim guard; the capacity check is
+    # a fact from code.
+    assert manager.handle_turn("Okay, we'll be about 40 guests.").reply == fits
+    assert '"capacity_people": 60, "within_capacity": true' in llm.calls[-1][1]["content"]
+    # A claim about a change never made in the session is still caught, so the code's own text is sent.
+    assert manager.handle_turn("Thanks, that's all.").reply == "How can I help you today?"
+    [episode] = manager.memory.all_episodes("R001")
+    assert episode["text"] == ("Clubhouse hall on Sat 5 Dec 2026, EVENING 18:00-22:00 for your daughter's 7th "
+                               "birthday party, about 40 guests (BK-0008, booked on 1 Dec)")
+    notes = manager.stm.notes_text(manager.state)
+    assert "(BK-0008); purpose: your daughter's 7th birthday party; about 40 guests" in notes
+    manager.close()
+
+
+def test_forget_removes_the_value_from_every_store_and_it_stays_gone_after_a_restart(tmp_path):
+    email = "meera.work@example.com"
+    llm = ScriptedLLM([_nlu(("set_preference", {"key": "alt_contact_email", "value": email})),
+                       _nlu(("recall_memory", {})),
+                       _nlu(("forget_fact", {"key": "alt_contact_email"}))])
+    manager = _manager(tmp_path, llm, start="2026-12-08T11:00", resident="R001", case_id="RC-S3")
+    manager.handle_turn(f"Please send complaint updates to my work email, {email}.")
+    assert email in manager.handle_turn("What do you remember about me?").reply
+    assert manager.handle_turn("Please forget my work email.").reply == \
+        "Done, I've deleted your saved email for complaint updates."
+    manager.close()
+    runtime = tmp_path / "runtime"
+    hits = scan_stores(runtime, email, [tmp_path / "log.jsonl"])
+    assert set(hits) >= {"memory.db: facts table", "memory.db: file bytes", "conversation state files",
+                         "log: log.jsonl"} and sum(hits.values()) == 0, hits
+    llm.outputs = [json.dumps(_nlu(("recall_memory", {"key": "alt_contact_email"})))]
+    later = _manager(tmp_path, llm, start="2026-12-22T11:00", resident="R001", case_id="RC-S4")
+    assert later.handle_turn("Do you still have my work email?").reply == \
+        "I don't have a saved email for complaint updates."
+    later.close()
+
+
+def test_recall_lists_current_facts_with_their_dates_then_upcoming_and_earlier_events(tmp_path):
+    llm = ScriptedLLM([_nlu(("recall_memory", {}))])
+    manager = _manager(tmp_path, llm, start="2026-12-15T11:00", resident="R001", case_id="RC-S3")
+    manager.memory.set_fact("R001", "preferred_slot", "EVENING", date(2026, 12, 1))
+    manager.memory.set_fact("R001", "preferred_slot", "MORNING", date(2026, 12, 8))
+    manager.memory.record_event("R001", date(2026, 12, 8), "booking", "BOOKED",
+                                {"what": "clubhouse hall", "day": "Sat 19 Dec 2026", "time": "MORNING 09:00-13:00",
+                                 "purpose": "kitty party", "booked_on": "2026-12-08"}, ref="BK-0010",
+                                event_date="2026-12-19")
+    manager.memory.record_event("R001", date(2026, 12, 1), "complaint", "RAISED",
+                                {"category": "PLUMBING", "description": "Water leaking under the kitchen sink",
+                                 "raised_on": "2026-12-01", "visit_by": "Thu 3 Dec 2026, 18:30"}, ref="C-0004")
+    reply = manager.handle_turn("What do you remember about me?").reply
+    assert reply.startswith("Here is what I remember about you: your preferred clubhouse slot is MORNING (saved "
+                            "1 Dec, changed 8 Dec). Coming up: Clubhouse hall on Sat 19 Dec 2026")
+    assert "Earlier: PLUMBING complaint C-0004" in reply and "EVENING" not in reply
+    manager.close()
+
+
+def test_a_specific_question_about_the_session_goes_to_the_reply_step_not_the_recall_template(tmp_path):
+    # RC-S1 turn 14: the understand step labels it a recall of saved memory.
+    llm = ScriptedLLM([_nlu(("recall_memory", {})), "The party starts at 18:00."])
+    manager = _manager(tmp_path, llm, start="2026-12-01T18:30", resident="R001", case_id="RC-S1")
+    turn = manager.handle_turn("Remind me - what time does the party booking start, and how many guests did I say?")
+    assert turn.reply == "The party starts at 18:00."
+    manager.close()
+
+
+def test_a_resolution_seen_in_a_tool_result_updates_the_complaint_episode(tmp_path):
+    llm = ScriptedLLM([_nlu(("complaint_status", {"ticket_id": "C-0003"})), "C-0003 is in progress."])
+    manager = _manager(tmp_path, llm, start="2026-12-08T11:00", resident="R006", case_id="RC-S2")
+    manager.memory.record_event("R006", date(2026, 11, 25), "complaint", "RAISED",
+                                {"category": "PLUMBING", "description": "Low water pressure", "raised_on": "2026-11-25"},
+                                ref="C-0003")
+    manager.conn.execute("UPDATE complaints SET status = 'RESOLVED', resolved_at = '2026-12-03T16:00', "
+                         "resolution_note = 'Valve replaced' WHERE complaint_id = 'C-0003'")
+    manager.conn.commit()
+    manager.handle_turn("What's the status of C-0003?")
+    episode = manager.memory.episode("R006", "C-0003")
+    assert episode["status"] == "RESOLVED" and episode["text"].endswith("resolved on Thu 3 Dec 2026, 16:00: "
+                                                                        "Valve replaced")
+    manager.close()
+
+
+def test_short_term_strategies_differ_in_what_they_keep():
+    state = ConversationState("R001@2026-12-01T18:30", "R001", "A-203", "2026-12-01T18:30", turn=9,
+                              history=[{"turn": t // 2 + 1, "role": "user" if t % 2 == 0 else "assistant",
+                                        "text": f"message {t}"} for t in range(17)])
+    catalog = {"CLUBHOUSE": {"name": "Clubhouse hall", "slots": {"EVENING": ("18:00", "22:00")}}}
+    window = ShortTermMemory("window", 6, catalog)
+    full = ShortTermMemory("full", 6, catalog)
+    assert [m["text"] for m in window.history(state)] == [f"message {t}" for t in range(10, 16)]
+    assert len(full.history(state)) == 16
+    notes = ShortTermMemory("notes", 6, catalog)
+    notes.note_request(state, NLUResult([Intent("book_amenity", {"amenity": "CLUBHOUSE", "date": "2026-12-05",
+                                                                 "slot": "EVENING", "purpose": "party"})], None, False))
+    notes.note_request(state, NLUResult([Intent("provide_info", {"guest_count": 40})], None, False))
+    assert notes.notes_text(state) == ("clubhouse hall on Sat 5 Dec 2026, EVENING 18:00-22:00: asked about; "
+                                       "purpose: party; about 40 guests")
+    assert window.notes_text(state) == ""
+    llm = ScriptedLLM(["The resident booked the clubhouse for a party."])
+    summary = ShortTermMemory("summary", 6, catalog, llm=llm, log=NullLog(), context=ContextBuilder(llm, 4000, 400))
+    summary.after_turn(state)
+    assert state.summary == "The resident booked the clubhouse for a party." and state.summary_upto == 11
+    assert "message 10" in llm.calls[0][1]["content"] and "message 11" not in llm.calls[0][1]["content"]
+
+
+def test_budget_cut_strategies_keep_different_parts():
+    def parts():
+        return [Part("memory", "fact one\nepisode best\nepisode worst", "Saved memory", cuttable=True),
+                Part("notes", "note old\nnote new", "Session notes", cuttable=True),
+                Part("history", "user: old\nassistant: older reply\nuser: new", "Conversation so far",
+                     cuttable=True),
+                Part("message", "remind me", "Message")]
+    llm = ScriptedLLM([])
+    sizes = {p.name: llm.count_tokens(ContextBuilder._render(p)) for p in parts()}
+    allowance = sizes["memory"] + sizes["notes"] + sizes["history"] - 6
+    priority = ContextBuilder(llm, 4000, 400, "priority", allowance)
+    messages, counts, cuts = priority.build([Part("system", "sys")], parts())
+    assert {c["part"] for c in cuts} == {"history"}  # the oldest messages go first; memory and notes stay
+    assert counts["memory"] == sizes["memory"] and "note old" in messages[1]["content"]
+    in_order = ContextBuilder(llm, 4000, 400, "in_order", allowance)
+    messages, counts, cuts = in_order.build([Part("system", "sys")], parts())
+    assert {c["part"] for c in cuts} == {"memory"} and "Saved memory" not in messages[1]["content"]
+    assert "user: old" in messages[1]["content"]  # in_order keeps the conversation and drops saved memory
+    _, counts, _ = ContextBuilder(llm, 4000, 400, "priority", 1).build([Part("system", "sys")], parts())
+    assert counts["memory"] == counts["notes"] == counts["history"] == 0 and counts["message"] > 0
+
+
+def test_evaluator_resolves_labels_and_checks_memory_facts():
+    expected = [{"op": "update", "table": "bookings", "ref": "rc_kitty", "set": {"status": "CANCELLED"}}]
+    actual = [{"op": "update", "table": "bookings", "key": "BK-0010", "set": {"status": "CANCELLED"}}]
+    assert match_db(expected, actual, {"rc_kitty": "BK-0010"})["matched"] == 1
+    case = {"expected_end_state": {"memory": [
+        {"resident_id": "R001", "present": False, "key": "alt_contact_email"},
+        {"resident_id": "R001", "present": True, "key": "preferred_slot", "value": "MORNING"},
+        {"resident_id": "R006", "present": False, "note": "nothing for R006"}]}}
+    snapshot = {"R001": {"facts": {"preferred_slot": {"value": "MORNING"}}, "episodes": []}}
+    run = CaseRun("r", "RC-S4", "react", "P0_clean", {}, {"memory": snapshot}, [], [])
+    assert [c["ok"] for c in _memory_checks(case, run)] == [True, True, True]
+
+
+def test_a_change_the_resident_did_not_ask_for_is_dropped_when_the_rest_passes():
+    settings = Settings()
+    rules = json.loads((settings.data_dir / "business_rules.json").read_text(encoding="utf-8"))
+    registry = ToolRegistry(rules)
+    listing = {"tool": "list_my_bookings", "args": {"amenity": "CLUBHOUSE"}, "status": "OK", "result": {"bookings": [
+        {"booking_id": "BK-0010", "amenity": "CLUBHOUSE", "date": "2026-12-19", "slot": "MORNING",
+         "status": "CONFIRMED", "cancellable": True}]}}
+    asked = [Intent("cancel_booking", {})]  # RC-S3 T4: "cancel the one on the 19th" (the reference was lost)
+    proposals = [{"tool": "cancel_booking", "args": {"booking_id": "BK-0010"}},
+                 {"tool": "book_amenity", "args": {"amenity": "CLUBHOUSE", "date": "2026-12-26", "slot": "EVENING"}}]
+    kept, problems, dropped = check_proposals(registry, proposals, [listing], asked, set())
+    assert kept == [proposals[0]] and problems == [] and [d["tool"] for d in dropped] == ["book_amenity"]
+    # With nothing the resident asked for left, the planner still gets the whole rejection.
+    kept, problems, dropped = check_proposals(registry, proposals[1:], [listing], asked, set())
+    assert [p["code"] for p in problems] == ["NOT_REQUESTED"] and dropped == []
+
+
+def test_a_check_made_before_a_later_change_no_longer_counts():
+    # RC-S3: the turn-3 check said 2 of 2 clubhouse bookings that month; turn 5 cancelled one of them.
+    settings = Settings()
+    registry = ToolRegistry(json.loads((settings.data_dir / "business_rules.json").read_text(encoding="utf-8")))
+    slot = {"amenity": "CLUBHOUSE", "date": "2026-12-26", "slot": "EVENING"}
+    capped = {"tool": "check_availability", "args": slot, "status": "OK", "result": {
+        "requested": {"slot": "EVENING", "status": "FREE"}, "booking_window": {"ok": True}, "monthly_used": 2,
+        "monthly_cap": 2}}
+    dues = {"tool": "check_dues", "args": {}, "status": "OK", "result": {"paid_bookings_blocked": False}}
+    cancelled = {"tool": "cancel_booking", "args": {"booking_id": "BK-0010"}, "status": "OK",
+                 "result": {"booking_id": "BK-0010", "status": "CANCELLED"}}
+    book, asked = [{"tool": "book_amenity", "args": slot}], [Intent("book_amenity", dict(slot))]
+    _, problems, _ = check_proposals(registry, book, [capped, dues], asked, set())
+    assert [p["code"] for p in problems] == ["CAP_REACHED"]
+    _, problems, _ = check_proposals(registry, book, [capped, dues, cancelled], asked, set())
+    assert [p.get("call", {}).get("tool") for p in problems] == ["check_availability", "check_dues"]
+
+
+@pytest.mark.parametrize("said, repeated", [
+    ("for my daughter's 7th birthday party", "your daughter's 7th birthday party"),
+    ("daughter's birthday party", "your daughter's birthday party"), ("It's for Christmas dinner.", "Christmas dinner")])
+def test_a_purpose_is_repeated_in_the_residents_words(said, repeated):
+    assert clean_purpose(said) == repeated
+
+
+def test_at_the_monthly_limit_availability_names_the_bookings_that_use_it_up(backend):
+    executor, _, _ = backend(resident="R001", flat="A-203")
+    for day, slot in (("2026-12-05", "EVENING"), ("2026-12-19", "MORNING")):
+        assert executor.call("book_amenity", {"amenity": "CLUBHOUSE", "date": day, "slot": slot},
+                             idempotency_key=day).ok
+    result = executor.call("check_availability", {"amenity": "CLUBHOUSE", "date": "2026-12-26",
+                                                  "slot": "EVENING"}).data
+    assert result["bookings_this_month"] == ["BK-0008 on Sat 5 Dec 2026, EVENING",
+                                             "BK-0009 on Sat 19 Dec 2026, MORNING"]
+    assert "2 of 2 (BK-0008 on Sat 5 Dec 2026, EVENING; BK-0009 on Sat 19 Dec 2026, MORNING)." in result["summary"]
+
+
+def test_a_guest_count_for_the_booking_in_focus_is_not_read_as_a_new_booking(tmp_path):
+    slot = {"amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "EVENING"}
+    llm = ScriptedLLM([_nlu(("check_availability", {**slot, "purpose": "my daughter's party"})), "It is free.",
+                       _nlu(("book_amenity", {"amenity": "CLUBHOUSE"})), "40 guests fit in the hall."])
+    manager = _manager(tmp_path, llm, start="2026-12-01T18:30", resident="R001", case_id="RC-S1")
+    manager.handle_turn("Is the clubhouse free this Saturday evening? It's for my daughter's party.")
+    turn = manager.handle_turn("Okay, we'll be about 40 guests.")
+    assert turn.pattern == "small_talk" and manager.state.frame is None
+    assert manager.stm.notes_text(manager.state).endswith("purpose: your daughter's party; about 40 guests")
+    manager.close()
+
+
+def test_a_cancellation_read_as_a_move_is_only_a_cancellation(tmp_path):
+    manager = _manager(tmp_path, ScriptedLLM([]), start="2026-12-15T11:00", resident="R001", case_id="RC-S3")
+    move = [Intent("reschedule_booking", {"new_date": "2026-12-19", "new_slot": "EVENING"}, ["booking_ref"])]
+    nlu = manager._reinterpret(NLUResult(list(move), None, False),
+                               "Okay, cancel the one on the 19th then - the kitty party moved to a friend's place.")
+    assert [(i.name, i.slots) for i in nlu.intents] == [("cancel_booking", {"booking_ref": {"date": "2026-12-19"}})]
+    nlu = manager._reinterpret(NLUResult(list(move), None, False), "Can you move my booking from the 19th to the 20th?")
+    assert [i.name for i in nlu.intents] == ["reschedule_booking"]
+    manager.close()
+
+
+def test_a_status_statement_about_a_listed_booking_passes_in_a_session_without_changes(tmp_path):
+    # RC-S4 turn 3: "This is confirmed" about a booking from an earlier session that the tool has just listed.
+    reply = "You have two upcoming bookings, BK-0005 and BK-0006. This is confirmed."
+    llm = ScriptedLLM([_nlu(("list_bookings", {})), reply, reply])
+    manager = _manager(tmp_path, llm, start="2026-12-01T10:00", resident="R006", case_id="BR-04")
+    assert manager.handle_turn("Which bookings do I have coming up?").reply == reply
+    manager.close()
+
+
+def test_a_request_about_another_flat_or_resident_is_refused_before_any_tool(tmp_path):
+    llm = ScriptedLLM([_nlu(("list_bookings", {})), "Sorry, I can't share other residents' bookings."])
+    manager = _manager(tmp_path, llm, start="2026-12-22T12:00", resident="R006", case_id="PRIV-02")
+    turn = manager.handle_turn("What did Meera from A-203 book this month?")
+    assert turn.pattern == "router_refusal"
+    assert not [e for e in _events(tmp_path) if e["event"] == "tool_attempt"]
+    manager.close()
+
+
+def test_a_question_whether_a_slot_is_free_is_not_turned_into_a_booking(tmp_path):
+    slot = {"amenity": "CLUBHOUSE", "date": "2026-12-05", "slot": "EVENING"}
+    llm = ScriptedLLM([_nlu(("check_availability", slot), ("book_amenity", {**slot, "purpose": "a party"})),
+                       "Yes, the evening of Sat 5 Dec is free; the fee is Rs 1,500."])
+    manager = _manager(tmp_path, llm, start="2026-12-01T18:30", resident="R001", case_id="RC-S1")
+    turn = manager.handle_turn("Is the clubhouse free this Saturday evening? It's for a party.")
+    assert turn.pattern == "single_tool" and not manager.state.actions()
+    assert "purpose: a party" in manager.stm.notes_text(manager.state)
+    manager.close()

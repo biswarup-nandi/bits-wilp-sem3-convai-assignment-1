@@ -51,9 +51,19 @@ class Settings:
     # "react": the ReAct loop (agent.ReActAgent); "baseline": plan once and execute without re-planning
     # (baseline.PlanOnceAgent), used for the Task 3(c) comparison.
     agent: str = "react"
+    # Short-term memory (short_term.py): window | full | notes | summary. Task 4(b) compares them; notes is used.
+    stm_strategy: str = "notes"
     history_window_messages: int = 6
-    context_budget_tokens: int = 6000
+    max_tokens_summary: int = 200
+    # Long-term memory: episodes shown in a planner or small-talk prompt (all facts are always shown).
+    memory_episodes_k: int = 3
+    # Context budget per LLM call (context.py), of which reply_reserve_tokens stay free for the reply. When space
+    # runs short, budget_cut_strategy decides what is cut (priority | in_order); context_allowance_tokens > 0 caps
+    # the context parts (memory, notes, conversation, earlier results) further, to test the strategies (Task 4(e)).
+    context_budget_tokens: int = 4000
     reply_reserve_tokens: int = 400
+    budget_cut_strategy: str = "priority"
+    context_allowance_tokens: int = 0
 
     fault_profile: str = "P0_clean"
     fault_seed: int = 121

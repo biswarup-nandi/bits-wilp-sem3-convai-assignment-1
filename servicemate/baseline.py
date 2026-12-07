@@ -38,11 +38,13 @@ class PlanOnceAgent:
         self.context = context
         self.catalog = catalog
 
-    def run(self, *, user_text: str, nlu, state, now: datetime, memory_text: str, flat_id: str) -> AgentResult:
+    def run(self, *, user_text: str, nlu, state, now: datetime, memory_text: str, flat_id: str,
+            history: str | None = None, notes: str = "", notes_title: str = "Session notes") -> AgentResult:
         earlier = [o for o in state.observations if o["turn"] < state.turn][-6:]
-        history = "\n".join(f"{m['role']}: {m['text']}" for m in
-                            state.last_messages(self.settings.history_window_messages + 1)[:-1]) or "none"
-        data, raw = self._plan(user_text, nlu, now, memory_text, flat_id, history, earlier)
+        if history is None:
+            history = "\n".join(f"{m['role']}: {m['text']}" for m in
+                                state.last_messages(self.settings.history_window_messages + 1)[:-1]) or "none"
+        data, raw = self._plan(user_text, nlu, now, memory_text, flat_id, history, earlier, (notes, notes_title))
         if data is None:
             return AgentResult("gave_up", [{"step": 1, "thought": "", "error": raw}], stop_reason="plan not parsed")
         step = {"step": 1, "thought": str(data.get("thought", ""))[:300]}
@@ -67,7 +69,8 @@ class PlanOnceAgent:
         proposals = data.get("propose") if isinstance(data.get("propose"), list) else []
         if proposals:
             unavailable = {t for t in self.registry.names() if self.executor.breaker.is_open(t)}
-            accepted, problems = check_proposals(self.registry, proposals, earlier + results, nlu.intents, unavailable)
+            accepted, problems, dropped = check_proposals(self.registry, proposals, earlier + results, nlu.intents,
+                                                          unavailable)
             needed = required_checks(problems, done)
             if needed:
                 # The same help the ReAct agent gets: code runs a check the plan forgot (no LLM call involved).
@@ -78,8 +81,11 @@ class PlanOnceAgent:
                     results.append(record_observation(self.log, self.llm, state, outcome, component=COMPONENT, step=1,
                                                       note="required check run by code before the proposal"))
                 unavailable = {t for t in self.registry.names() if self.executor.breaker.is_open(t)}
-                accepted, problems = check_proposals(self.registry, proposals, earlier + results, nlu.intents,
-                                                     unavailable)
+                accepted, problems, dropped = check_proposals(self.registry, proposals, earlier + results,
+                                                              nlu.intents, unavailable)
+            if dropped:
+                self.log.write("proposal_trimmed", stage="plan", component="agent.check_proposals", step=1,
+                               kept=accepted, dropped=dropped)
             step["propose"] = accepted or proposals
             if problems:
                 self.log.write("proposal_rejected", stage="plan", component="agent.precheck", step=1,
@@ -95,14 +101,15 @@ class PlanOnceAgent:
         step["final"] = kind
         return AgentResult(kind, [step], [], results, f"final: {kind}")
 
-    def _plan(self, user_text, nlu, now, memory_text, flat_id, history, earlier):
+    def _plan(self, user_text, nlu, now, memory_text, flat_id, history, earlier, short_term=("", "")):
         earlier_text = "\n".join(json.dumps({k: v for k, v in o.items() if k != "turn"}, ensure_ascii=False)
                                  for o in earlier) or "none"
+        notes = [Part("notes", short_term[0], short_term[1], cuttable=True)] if short_term[0] else []
         messages, counts, cuts = self.context.build(
             [Part("system", self.system), Part("planner", self.planner)],
             [Part("today", f"{now:%a} {now.date().isoformat()} {now:%H:%M}. Resident's flat: {flat_id}.", "Today"),
-             Part("memory", memory_text, "Saved memory", cuttable=True),
-             Part("history", history, "Conversation so far", cuttable=True),
+             Part("memory", memory_text, "Saved memory", cuttable=True)] + notes +
+            [Part("history", history, "Conversation so far", cuttable=True),
              Part("earlier_results", earlier_text, "Tool results from earlier in this session", cuttable=True),
              Part("request", json.dumps(user_text, ensure_ascii=False), "Request"),
              Part("understood", json.dumps(understood(nlu), ensure_ascii=False), "Understood as"),
@@ -113,5 +120,6 @@ class PlanOnceAgent:
         self.log.write("llm_call", stage="plan", component="baseline.PlanOnceAgent._plan", step=1, model=result.model,
                        prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
                        latency_ms=result.latency_ms, finish_reason=result.finish_reason, parts_tokens=counts,
-                       cuts=cuts, output=result.text, parse_error=error, json_repaired=fixed, prompt=messages)
+                       cuts=cuts, budget=self.context.last, output=result.text, parse_error=error, json_repaired=fixed,
+                       prompt=messages)
         return data, (error or result.text)

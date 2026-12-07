@@ -43,7 +43,7 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 
 ![Figure 1: ServiceMate architecture](figures/architecture.png)
 
-*Figure 1. ServiceMate architecture. Each box names the file and function that implements it. The diagram source is [`figures/architecture.mmd`](figures/architecture.mmd). The unit test `test_architecture_diagram_names_exist_in_the_code` fails if any file or function named in the diagram does not exist in the code. Task 3 added the re-plan path (a confirmed change or a direct read that fails goes back to the agent), `incomplete()` and `required_checks()`, the plan-once baseline it is compared with, and the claim guard `unverified_claims()`; see [Task 3](task3_tools_react.md).*
+*Figure 1. ServiceMate architecture. Each box names the file and function that implements it. The diagram source is [`figures/architecture.mmd`](figures/architecture.mmd). The unit test `test_architecture_diagram_names_exist_in_the_code` fails if any file or function named in the diagram does not exist in the code. Task 3 added the re-plan path (a confirmed change or a direct read that fails goes back to the agent), `incomplete()` and `required_checks()`, the plan-once baseline it is compared with, and the claim guard `unverified_claims()`; see [Task 3](task3_tools_react.md). Task 4 added the short-term memory (`short_term.py`), the budget cut strategies of the context builder, and a new long-term memory with one episode per booking or ticket; see [Task 4](task4_memory.md).*
 
 | Component (brief's term) | File and function | What it does |
 |---|---|---|
@@ -55,13 +55,14 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 | ReAct agent | `agent.py: ReActAgent.run()`, `_think()`, `precheck()` | Think, act, observe loop for multi-step requests. Code checks every proposed change. |
 | Responder | `responder.py: Responder.compose()`, `check()` | The LLM writes the reply from verified facts. Code guards then check it. |
 | LLM | `llm.py: HFLocalLLM.chat()`, or `OpenAICompatLLM.chat()` | Runs an LLM call and returns prompt and completion token counts. |
-| Context builder | `context.py: ContextBuilder.build()` | Builds each prompt from named parts and counts the tokens of each part against a budget. |
+| Context builder | `context.py: ContextBuilder.build()` | Builds each prompt from named parts and counts the tokens of each part against a budget. Since Task 4 it also decides what to cut when space runs short. |
+| Short-term memory (Task 4) | `short_term.py: ShortTermMemory` | Chooses what of the current session goes into a prompt: the last messages plus session notes kept by code (or the whole history, or an LLM summary). |
 | Prompts | `prompts/system_prompt.md`, `nlu_prompt.md`, `planner_prompt.md`, `responder_prompt.md` | The system prompt and the prompt for each step, kept outside the code. |
 | Reliability layer (V14) | `reliability.py: ToolExecutor.call()`, `FaultInjector`, `CircuitBreaker` | Injects faults, retries, runs the circuit breaker and logs every attempt. |
 | Tools | `tools.py: ToolRegistry.validate_args()`, `invoke()`, and 9 tools | Declared inputs, ownership checks, rules R1-R7, writes that are safe to repeat (idempotent). |
 | Database | `db.py: create_database()`, `runtime/society.db` | SQLite records: bills, bookings, complaints, and an idempotency table for writes. |
 | Conversation state | `state.py: StateStore.load()`, `save()`, `runtime/state/<resident>.json` | History, the open request, pending actions with their idempotency keys, breaker state. |
-| Long-term memory | `memory.py: MemoryStore`, `runtime/memory.db` | Facts (saved with consent) and dated episodes, stored separately for each resident. |
+| Long-term memory | `memory.py: MemoryStore`, `runtime/memory.db` | Facts (saved with consent) and dated episodes, stored separately for each resident. Since Task 4, one episode per booking or ticket, updated when it changes. |
 | Event log | `event_log.py: EventLog.write()`, `Redactor`, `logs/*.jsonl` | One line per step. Names, emails and phone numbers are masked. |
 
 **One turn, step by step.**

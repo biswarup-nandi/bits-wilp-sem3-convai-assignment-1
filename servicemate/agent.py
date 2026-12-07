@@ -4,7 +4,8 @@ Each step is one LLM call that returns a thought and either one READ tool call, 
 calls, or a final decision. Code, not the LLM, enforces the safety rules:
   * change tools are never executed here; they become proposals the resident must confirm;
   * a proposal is rejected unless it matches what the resident asked for and the checks it needs ran and allow
-    it (availability, dues, the resident's own booking list, duplicate complaints, circuit breaker);
+    it (availability, dues, the resident's own booking list, duplicate complaints, circuit breaker); a change the
+    resident did not ask for is dropped instead when the rest of the proposal passes every check (Task 4);
   * a proposal that would do only part of the request goes back to the planner (incomplete(): every night of a
     stay; a move books the new slot first and then cancels the old one, never a cancellation alone);
   * a proposal that only lacks a mandatory check (availability, dues, the booking or complaint list) gets it from
@@ -28,6 +29,7 @@ from .nlu import extract_json
 from .tools import ToolError
 
 PAID = ("CLUBHOUSE", "GUEST_ROOM")
+CHANGE_TOOLS = ("book_amenity", "cancel_booking", "raise_complaint")
 INTERNAL_CODES = ("PRECONDITION", "NOT_REQUESTED", "INVALID", "INCOMPLETE", "CONDITION")
 
 
@@ -331,24 +333,50 @@ def precheck(tool: str, args: dict, results: list[dict], intents: list,
     return problems
 
 
+def current(results: list[dict]) -> list[dict]:
+    """The results that still describe the records. A read made before a change that succeeded later in the session
+    (a booking made or cancelled, a complaint raised) may be out of date - the monthly count, a booking list, the
+    open complaints - so it no longer counts as a check, and code reads again (required_checks())."""
+    last = max((i for i, r in enumerate(results) if r.get("tool") in CHANGE_TOOLS and r.get("status") == "OK"),
+               default=-1)
+    return results[last + 1:]
+
+
 def check_proposals(registry, proposals: list, results: list[dict], intents: list,
-                    unavailable: set[str]) -> tuple[list[dict], list[dict]]:
-    """Validate the arguments of every proposed change and run precheck() and incomplete() on the whole proposal."""
-    accepted, problems = [], []
+                    unavailable: set[str]) -> tuple[list[dict], list[dict], list[dict]]:
+    """Validate the arguments of every proposed change and run precheck() and incomplete() on the whole proposal,
+    against the results that are still current (current()).
+    A change the resident did not ask for (NOT_REQUESTED, and nothing else wrong with it) is dropped when the rest
+    of the proposal passes every check: the resident is then asked to confirm only what they asked for, instead of
+    the whole proposal going back to the planner. Returns (accepted, problems, dropped)."""
+    results = current(results)
+    accepted, problems, entries = [], [], []
     for p in proposals:
         tool = p.get("tool") if isinstance(p, dict) else None
         spec = registry.get(tool)
         if spec is None or spec.kind != "change":
             problems.append({"code": "INVALID", "message": f"{tool} is not a CHANGE tool"})
+            entries.append(None)
             continue
         try:
             args = registry.validate_args(tool, p.get("args"))
         except ToolError as e:
             problems.append({"code": "INVALID", "message": f"{tool}: {e.message}"})
+            entries.append(None)
             continue
-        problems += precheck(tool, args, results, intents, unavailable)
+        own = precheck(tool, args, results, intents, unavailable)
+        problems += own
         accepted.append({"tool": tool, "args": args})
-    return accepted, problems + incomplete(accepted, intents)
+        entries.append((accepted[-1], own))
+    problems += incomplete(accepted, intents)
+    valid = [i for i, e in enumerate(entries) if e is not None]
+    extras = [i for i in valid if entries[i][1] and all(x["code"] == "NOT_REQUESTED" for x in entries[i][1])]
+    rest = [i for i in valid if i not in extras]
+    if extras and len(valid) == len(entries) and rest and all(not entries[i][1] for i in rest):
+        kept = [entries[i][0] for i in rest]
+        if not incomplete(kept, intents):
+            return kept, [], [{**entries[i][0], "problems": entries[i][1]} for i in extras]
+    return accepted, problems, []
 
 
 def required_checks(problems: list[dict], made: set[str]) -> list[dict]:
@@ -397,18 +425,22 @@ class ReActAgent:
         self.catalog = catalog
 
     def run(self, *, user_text: str, nlu, state, now: datetime, memory_text: str, flat_id: str,
-            seed: list[dict] = ()) -> AgentResult:
+            seed: list[dict] = (), history: str | None = None, notes: str = "",
+            notes_title: str = "Session notes") -> AgentResult:
         """seed: tool results ServiceMate already got in this turn without the planner (a confirmed change that
         failed, or a direct read that returned an error). They become the first steps, so the loop starts from
-        them: this is how the plan adapts to an error instead of stopping or repeating the call."""
+        them: this is how the plan adapts to an error instead of stopping or repeating the call.
+        history, notes: the short-term memory chosen by the conversation manager's strategy (short_term.py)."""
         steps: list[dict] = []
         turn_results: list[dict] = []
         blocked: list[dict] = []
         earlier = [o for o in state.observations if o["turn"] < state.turn][-6:]
         made: dict[str, dict] = {}
         repeats: dict[str, int] = {}
-        history = "\n".join(f"{m['role']}: {m['text']}" for m in
-                            state.last_messages(self.settings.history_window_messages + 1)[:-1]) or "none"
+        if history is None:
+            history = "\n".join(f"{m['role']}: {m['text']}" for m in
+                                state.last_messages(self.settings.history_window_messages + 1)[:-1]) or "none"
+        short_term = (notes, notes_title)
         for entry in seed:
             args = entry.get("args", {})
             obs = {k: v for k, v in entry.items() if k not in ("turn", "args")}
@@ -433,7 +465,7 @@ class ReActAgent:
 
         first = len(steps) + 1
         for n in range(first, first + self.settings.max_agent_steps):
-            data, raw = self._think(n, user_text, nlu, now, memory_text, flat_id, history, earlier, steps)
+            data, raw = self._think(n, user_text, nlu, now, memory_text, flat_id, history, earlier, steps, short_term)
             if data is None:
                 steps.append({"step": n, "thought": "", "error": raw})
                 continue
@@ -469,14 +501,18 @@ class ReActAgent:
             if "propose" in data:
                 proposals = data["propose"] if isinstance(data["propose"], list) else [data["propose"]]
                 unavailable = {t for t in self.registry.names() if self.executor.breaker.is_open(t)}
-                accepted, problems = check_proposals(self.registry, proposals, earlier + turn_results, nlu.intents,
-                                                     unavailable)
+                accepted, problems, dropped = check_proposals(self.registry, proposals, earlier + turn_results,
+                                                              nlu.intents, unavailable)
                 needed = required_checks(problems, set(made))
                 if needed:
                     step["checks_by_code"] = self._run_checks(needed, state, n, made, turn_results)
                     unavailable = {t for t in self.registry.names() if self.executor.breaker.is_open(t)}
-                    accepted, problems = check_proposals(self.registry, proposals, earlier + turn_results,
-                                                         nlu.intents, unavailable)
+                    accepted, problems, dropped = check_proposals(self.registry, proposals, earlier + turn_results,
+                                                                  nlu.intents, unavailable)
+                if dropped:
+                    step["dropped_by_code"] = dropped
+                    self.log.write("proposal_trimmed", stage="plan", component="agent.check_proposals", step=n,
+                                   kept=accepted, dropped=dropped)
                 step["propose"] = accepted or proposals
                 if problems:
                     blocked += [p for p in problems if p["code"] not in INTERNAL_CODES]
@@ -517,7 +553,7 @@ class ReActAgent:
             done.append({"tool": call["tool"], "args": call["args"], "status": entry["status"]})
         return done
 
-    def _think(self, n, user_text, nlu, now, memory_text, flat_id, history, earlier, steps):
+    def _think(self, n, user_text, nlu, now, memory_text, flat_id, history, earlier, steps, short_term=("", "")):
         lines = []
         for s in steps:
             parts = [f"{s['step']}. thought: {s.get('thought', '')}"]
@@ -534,11 +570,12 @@ class ReActAgent:
             lines.append(" | ".join(parts))
         earlier_text = "\n".join(json.dumps({k: v for k, v in o.items() if k != "turn"}, ensure_ascii=False)
                                  for o in earlier) or "none"
+        notes = [Part("notes", short_term[0], short_term[1], cuttable=True)] if short_term[0] else []
         messages, counts, cuts = self.context.build(
             [Part("system", self.system), Part("planner", self.planner)],
             [Part("today", f"{now:%a} {now.date().isoformat()} {now:%H:%M}. Resident's flat: {flat_id}.", "Today"),
-             Part("memory", memory_text, "Saved memory", cuttable=True),
-             Part("history", history, "Conversation so far", cuttable=True),
+             Part("memory", memory_text, "Saved memory", cuttable=True)] + notes +
+            [Part("history", history, "Conversation so far", cuttable=True),
              Part("earlier_results", earlier_text, "Tool results from earlier in this session", cuttable=True),
              Part("request", json.dumps(user_text, ensure_ascii=False), "Request"),
              Part("understood", json.dumps(understood(nlu), ensure_ascii=False), "Understood as"),
@@ -550,5 +587,6 @@ class ReActAgent:
         self.log.write("llm_call", stage="plan", component="agent.ReActAgent._think", step=n, model=result.model,
                        prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
                        latency_ms=result.latency_ms, finish_reason=result.finish_reason, parts_tokens=counts,
-                       cuts=cuts, output=result.text, parse_error=error, json_repaired=fixed, prompt=messages)
+                       cuts=cuts, budget=self.context.last, output=result.text, parse_error=error, json_repaired=fixed,
+                       prompt=messages)
         return data, (error or result.text)

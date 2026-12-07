@@ -114,27 +114,32 @@ class Responder:
         self.log.write("llm_call", stage="respond", component=component, kind=kind, attempt=attempt,
                        model=result.model, prompt_tokens=result.prompt_tokens,
                        completion_tokens=result.completion_tokens, latency_ms=result.latency_ms,
-                       finish_reason=result.finish_reason, parts_tokens=counts, cuts=cuts, output=result.text,
-                       prompt=messages)
+                       finish_reason=result.finish_reason, parts_tokens=counts, cuts=cuts, budget=self.context.last,
+                       output=result.text, prompt=messages)
         return result.text.strip().strip('"')
 
     def compose(self, *, kind: str, user_text: str, facts: dict, history: list[dict], done_ids: set[str],
                 fallback: str, suffix: str = "", tools_called: bool = True,
-                component: str = "responder.Responder.compose", claim_check=None) -> Reply:
+                component: str = "responder.Responder.compose", claim_check=None, notes: str = "",
+                notes_title: str = "Session notes", memory: str = "") -> Reply:
         """claim_check: optional function reply -> unverified success claims (claims.unverified_claims), used in the
         turns that run changes, where check() alone lets a claim about an action that was never done pass as soon as
-        some other action was done."""
+        some other action was done. notes and memory: the short-term notes (or summary) and saved memory, each a
+        prompt part that a budget cut can shorten; IDs in them count as known to the guards."""
         facts_text = json.dumps(facts, ensure_ascii=False, default=str)
         convo = "\n".join(f"{m['role']}: {m['text']}" for m in history) or "none"
-        context_text = " ".join([user_text] + [m["text"] for m in history])
+        context_text = " ".join([user_text] + [m["text"] for m in history] + [notes, memory])
 
         def problems_of(reply_text):
             found = self.check(reply_text, facts_text, done_ids, tools_called, context_text)
             claims = claim_check(reply_text) if claim_check else []
             return found + ([f"UNVERIFIED_CLAIM {claims[0][:60]!r}"] if claims else [])
 
+        context_parts = ([Part("memory", memory, "Saved memory", cuttable=True)] if memory else []) + \
+                        ([Part("notes", notes, notes_title, cuttable=True)] if notes else [])
         messages, counts, cuts = self.context.build(
             [Part("system", self.system), Part("responder", self.rules)],
+            context_parts +
             [Part("history", convo, "Conversation so far", cuttable=True),
              Part("message", json.dumps(user_text, ensure_ascii=False), "Resident's latest message"),
              Part("facts", facts_text, "Facts"),

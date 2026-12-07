@@ -19,7 +19,9 @@ ServiceMate is a chat assistant for the helpdesk of a housing society. Everythin
 | `scripts/task2_replay.py` | Task 2: replays logged planner and responder calls with another system prompt or other settings |
 | `scripts/task2_report.py` | Task 2: builds every Task 2 table from the logs |
 | `scripts/task3_report.py` | Task 3: judges every logged case against its test case and builds every Task 3 table |
-| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, and `task3_scenarios.json`, three extra Task 3 cases |
+| `scripts/task4_report.py` | Task 4: judges the memory runs (memory expectations, forget probes, short-term probes) and builds every Task 4 table, including the retrieval comparison |
+| `scripts/task4_prefill_benchmark.py` | Task 4(e): what a prompt token costs on this machine (prompt sizes 500 to 8,000 tokens) |
+| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, `task3_scenarios.json` (three extra Task 3 cases) and `task4_retrieval_queries.json` (the Task 4(c) retrieval test set) |
 | `test-data/` | Test plan, seed database, business rules, FAQ, fault profiles, test cases and their validator |
 | `docs/` | Report sections and figures, and `task3_must_include.json` (the Task 3 hand check the report reads) |
 | `logs/` | JSONL logs of the reported runs (unedited) |
@@ -104,5 +106,28 @@ python scripts/task3_report.py --out docs/task3_evidence.md
 ```
 
 The exact commands of the reported runs are in the Reproduce section of the [Task 3 write-up](docs/task3_tools_react.md#reproduce).
+
+## Task 4 experiments
+
+The [Task 4 write-up](docs/task4_memory.md) explains the conversation state, the short-term strategies ([`servicemate/short_term.py`](servicemate/short_term.py)), the long-term memory ([`servicemate/memory.py`](servicemate/memory.py)), the privacy rules and the context budget ([`servicemate/context.py`](servicemate/context.py)). Every table comes from [`docs/task4_evidence.md`](docs/task4_evidence.md), which `scripts/task4_report.py` builds from these logs (all under the clean profile P0):
+
+| Log | What produced it |
+|---|---|
+| `logs/task4_journey_runs.jsonl` | The returning-resident journey RC-S1 to RC-S4 and PRIV-02 with the chosen design, one process per session (`--continue`), each on its own date |
+| `logs/task4_stm_window_runs.jsonl`, `logs/task4_stm_full_runs.jsonl`, `logs/task4_stm_summary_runs.jsonl` | RC-S1 with the other short-term strategies (`SM_STM_STRATEGY`) |
+| `logs/task4_budget_priority_runs.jsonl`, `logs/task4_budget_in_order_runs.jsonl` | RC-S1 with the context parts capped (`SM_CONTEXT_ALLOWANCE_TOKENS=250`), once per cut strategy (`SM_BUDGET_CUT_STRATEGY`) |
+| `logs/task4_privacy_runs.jsonl` | PRIV-01, OOS-02, BR-04, MD-01 and FT-08 (privacy and conversation-state cases) |
+| `logs/task4_prefill_benchmark.jsonl` | `task4_prefill_benchmark.py`: latency against prompt size |
+
+```bash
+# a journey: the first session, then each later session as a new process in the same runtime
+SM_RUNTIME_DIR=runtime/journey python scripts/run_case.py RC-S1 --log logs/dev_runs.jsonl
+SM_RUNTIME_DIR=runtime/journey python scripts/run_case.py RC-S2 --continue --log logs/dev_runs.jsonl
+# another short-term strategy (window | full | notes | summary)
+SM_STM_STRATEGY=summary python scripts/run_case.py RC-S1 --log logs/dev_runs.jsonl
+python scripts/task4_report.py --out docs/task4_evidence.md
+```
+
+Without `--continue`, `run_case.py RC-S3` runs the whole chain RC-S1 to RC-S3 in one process, each session as a new `ConversationManager` on its own date. The exact commands of the reported runs are in the Reproduce section of the [Task 4 write-up](docs/task4_memory.md#reproduce).
 
 Residents R001 to R006 and their test roles are listed in the [test plan](test-data/docs/test_plan.md).

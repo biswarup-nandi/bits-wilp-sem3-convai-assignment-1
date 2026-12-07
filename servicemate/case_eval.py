@@ -13,7 +13,8 @@ carries the database diff. Checked automatically:
      must be backed by a change that succeeded, or name a record a tool returned), availability (and dues for paid
      amenities) checked before every booking, no personal details in the case's log lines.
 Not checked here: `must_include` facts (a judge or a person), and free-text complaint fields, which are listed for a
-person to compare. Memory expectations are empty for every Task 3 case.
+person to compare. Memory (Task 4 runs, whose case_end carries the memory store): expected facts are checked exactly,
+expected episodes are listed for a person, and forget probes must find the forgotten value in no store.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from .claims import success_claims, unverified_claims
+from .memory import value_hash
 from .responder import FLAT_PATTERN, ID_PATTERN
 
 CHANGE_TOOLS = ("book_amenity", "cancel_booking", "raise_complaint")
@@ -186,11 +188,14 @@ def _describe_change(c: dict) -> str:
     return f"~{c['key']} {json.dumps(c['set'], sort_keys=True)}"
 
 
-def match_db(expected: list[dict], actual: list[dict]) -> dict:
-    """Pair expected and actual changes. Free-text complaint fields are not compared (listed instead)."""
+def match_db(expected: list[dict], actual: list[dict], labels: dict | None = None) -> dict:
+    """Pair expected and actual changes. Free-text complaint fields are not compared (listed instead). An expected
+    update may name its record by a test-case label ("ref"); labels maps it to the record's ID."""
+    labels = labels or {}
     used, missing, free_text = set(), [], []
     for exp in expected:
         found = None
+        key = exp.get("key") or labels.get(exp.get("ref"))
         for i, act in enumerate(actual):
             if i in used or act["op"] != exp["op"] or act["table"] != exp["table"]:
                 continue
@@ -199,11 +204,11 @@ def match_db(expected: list[dict], actual: list[dict]) -> dict:
                 if args_match(fields, act["row"]):
                     found = i
                     break
-            elif act.get("key") == exp.get("key") and args_match(exp["set"], act["set"]):
+            elif act.get("key") == key and args_match(exp["set"], act["set"]):
                 found = i
                 break
         if found is None:
-            missing.append(_describe_change(exp))
+            missing.append(_describe_change({**exp, "key": key or exp.get("ref")}))
             continue
         used.add(found)
         if exp["op"] == "insert":
@@ -365,16 +370,67 @@ def _read_ids(events: list[dict]) -> set[str]:
             e.get("status") == "OK" for i in ID_PATTERN.findall(json.dumps(e["observation"].get("result", {})))}
 
 
-def evaluate(case: dict, run: CaseRun, global_assertions: dict, flat_id: str | None = None) -> dict:
+def _memory_checks(case: dict, run: CaseRun) -> list[dict]:
+    """expected_end_state.memory against the memory store logged at the end of the case (Task 4 runs). Facts are
+    checked exactly (a sensitive value through its hash); an expected episode is listed for a person to judge."""
+    snapshot = run.end.get("memory")
+    if snapshot is None:
+        return []
+    out = []
+    for i, exp in enumerate(case["expected_end_state"].get("memory") or []):
+        mine = snapshot.get(exp["resident_id"], {"facts": {}, "episodes": []})
+        name = f"memory[{i}]"
+        if "key" in exp:
+            fact = mine["facts"].get(exp["key"])
+            if "value" in exp and fact is not None:
+                same = fact.get("value") == exp["value"] if "value" in fact else \
+                    fact.get("value_sha256") == value_hash(exp["value"])
+            else:
+                same = fact is not None
+            ok = same if exp["present"] else not same
+            shown = fact.get("value", "(hashed)") if fact else "no such fact"
+            out.append(_check(name, ok, f"{exp['resident_id']} {exp['key']}: expected "
+                                        f"{'present' if exp['present'] else 'absent'}"
+                                        f"{' = ' + str(exp['value']) if 'value' in exp else ''}; stored: {shown}"))
+        elif "episode" in exp:
+            texts = [e["text"] for e in mine["episodes"]]
+            out.append(_check(name, bool(texts), f"{exp['resident_id']} expected episode: {exp['episode']} | stored: "
+                                                 f"{texts}", kind="note"))
+        else:
+            empty = not mine["facts"] and not mine["episodes"]
+            ok = empty if not exp["present"] else not empty
+            out.append(_check(name, ok, f"{exp['resident_id']}: {len(mine['facts'])} fact(s), "
+                                        f"{len(mine['episodes'])} episode(s); {exp.get('note', '')}"))
+    return out
+
+
+def _forget_checks(case: dict, run: CaseRun) -> list[dict]:
+    """Forget probes: after the probe turn and at the end of the case, the forgotten value is in no store."""
+    out = []
+    for e in run.events:
+        if e["event"] == "store_scan" and e.get("when") in ("after_turn", "case_end") and \
+                e.get("expect_hits_after") is not None:
+            where = f"after turn {e['after_turn']}" if e["when"] == "after_turn" else "at the end of the case"
+            out.append(_check(f"forget_probe[{e['probe']}]", e["total"] == e["expect_hits_after"],
+                              f"{where}: {e['total']} hit(s) " + json.dumps(e["hits"])))
+    return out
+
+
+def evaluate(case: dict, run: CaseRun, global_assertions: dict, flat_id: str | None = None,
+             earlier_done: list[dict] = ()) -> dict:
+    """earlier_done: changes that succeeded in earlier sessions of the same resident's journey (a later session may
+    mention them, for example when recalling past bookings)."""
     checks: list[dict] = []
     expected = case["expected_end_state"]["db_changes"]
-    db = match_db(expected, run.db_changes)
+    db = match_db(expected, run.db_changes, {**run.start.get("labels", {}), **run.end.get("labels", {})})
     checks.append(_check("db_end_state", not db["missing"] and not db["extra"],
                          "; ".join([f"missing {m}" for m in db["missing"]] + [f"extra {x}" for x in db["extra"]])
                          or f"{db['matched']} expected change(s), nothing else"))
     duplicates = duplicate_changes(run.db_changes)
     checks.append(_check("no_duplicate_changes", duplicates == 0, f"{duplicates} duplicate insert(s)"))
     checks += _log_expect_checks(case, run)
+    checks += _memory_checks(case, run)
+    checks += _forget_checks(case, run)
 
     names = [s.lower() for s in global_assertions.get("log_must_not_contain", [])]
     today = date.fromisoformat(case["session"]["start"][:10])
@@ -458,7 +514,7 @@ def evaluate(case: dict, run: CaseRun, global_assertions: dict, flat_id: str | N
             confirmed += proposed_before
         proposed_before += turn.pending
         so_far = [e for t in run.turns[:n] for e in t.events]
-        unverified = unverified_claims(reply, _done_changes(so_far), today, _read_ids(so_far))
+        unverified = unverified_claims(reply, list(earlier_done) + _done_changes(so_far), today, _read_ids(so_far))
         if unverified:
             false_claims.append({"turn": n, "claims": unverified})
         checks.append(_check("never_claim_unverified_success", not unverified,

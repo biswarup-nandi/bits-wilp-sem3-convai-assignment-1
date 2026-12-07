@@ -27,9 +27,11 @@ flowchart TB
     subgraph LLMBOX["LLM"]
         direction TB
         PR[/"prompts/: system_prompt.md, nlu_prompt.md,<br/>planner_prompt.md, responder_prompt.md,<br/>baseline_planner_prompt.md"/]
-        CTX["context.py: ContextBuilder.build()<br/>prompt parts, tokens per part, budget"]
+        STM["<b>Short-term memory</b><br/>short_term.py: ShortTermMemory<br/>history(), notes_text(), after_turn()<br/>window / full / notes / summary"]
+        CTX["context.py: ContextBuilder.build()<br/>prompt parts, tokens per part, budget 4,000;<br/>cut strategy: priority (or in_order)"]
         LLM["llm.py: HFLocalLLM.chat()<br/>Qwen3-4B-Instruct-2507, local CPU<br/>(or OpenAICompatLLM.chat())"]
         PR -.-> CTX --> LLM
+        STM --> CTX
     end
 
     subgraph BACK["Back-end access: special challenge 4"]
@@ -42,8 +44,8 @@ flowchart TB
     subgraph STORES["Stores outside the LLM (runtime/ and logs/)"]
         direction LR
         DB[("<b>Society database</b><br/>db.py: runtime/society.db<br/>bills, bookings, complaints,<br/>idempotency keys")]
-        ST[("<b>Conversation state</b><br/>state.py: StateStore.load(), save()<br/>runtime/state/&lt;resident&gt;.json<br/>history, open request, pending<br/>actions + keys, breaker state")]
-        MEM[("<b>Long-term memory</b><br/>memory.py: MemoryStore<br/>recall(), set_fact(), forget()<br/>runtime/memory.db: facts, episodes")]
+        ST[("<b>Conversation state</b><br/>state.py: StateStore.load(), save(), scrub()<br/>runtime/state/&lt;resident&gt;.json<br/>history, open request, pending actions<br/>+ keys, breakers, session notes, summary")]
+        MEM[("<b>Long-term memory</b><br/>memory.py: MemoryStore<br/>set_fact(), record_event(), forget()<br/>rank_episodes(); runtime/memory.db:<br/>facts, one episode per booking or ticket")]
         LOG[("<b>Event log</b><br/>event_log.py: EventLog.write()<br/>Redactor masks names, emails<br/>logs/*.jsonl")]
     end
 
@@ -58,5 +60,6 @@ flowchart TB
     SEED -. "create_database()" .-> DB
     CM <-- "saved after every step" --> ST
     CM <-- "facts and episodes" --> MEM
+    CM -- "session notes, summary" --> STM
     ORCH -. "every step" .-> LOG
     EX -. "every attempt" .-> LOG
