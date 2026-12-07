@@ -222,3 +222,9 @@ An electrical complaint with complaint ID C-0004 about the fused corridor bulb o
 [T1] servicemate> I checked the availability and dues for the clubhouse hall on Sat 12 Dec 2026, evening 18:00–22:00. The slot is free, and there are no overdue bills. Shall I book the clubhouse hall on Sat 12 Dec 2026, EVENING 18:00-22:00 (₹1,500, added to your next maintenance bill)? Please reply yes to confirm or no to cancel.
       pattern=react_agent llm_calls=4 tokens=6513+238 cached=0 tool_calls=2 attempts=2 time=246.6s
 [T2] resident> Yes.
+[T2] servicemate> The clubhouse hall has been booked successfully. Booking ID BK-0008 is confirmed for Sat 12 Dec 2026, EVENING 18:00–22:00. A fee of ₹1,500 will be added to your next maintenance bill.
+      pattern=confirm_pending llm_calls=2 tokens=2697+125 cached=0 tool_calls=1 attempts=1 time=120.8s
+[T3] resident> Yes, book it.
+[T3] servicemate> That's already done: Booked the clubhouse hall on Sat 12 Dec 2026, EVENING 18:00-22:00 (₹1,500, added to your next maintenance bill) - reference BK-0008.
+      pattern=small_talk llm_calls=1 tokens=1768+15 cached=0 tool_calls=0 attempts=0 time=48.2s
+[T4] resident> Book the clubhouse on the 12th evening.
