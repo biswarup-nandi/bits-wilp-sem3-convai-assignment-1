@@ -26,7 +26,7 @@ Every log below holds real runs of `scripts/task5_suite.py`. A case is judged on
 
 Machine and software (from the run headers): 11th Gen Intel(R) Core(TM) i9-11900K @ 3.50GHz, Windows-11-10.0.26300-SP0, Python 3.13.18, torch 2.15.0+cpu, transformers 5.24.0, cpu, batch size 1, greedy when temperature is 0. The weights are stored in bfloat16 and were run in float32.
 
-Code SHA-256 of the runs: `468432dd4457`; of the files in this repository now: `468432dd4457`.
+Code SHA-256 of the runs: `468432dd4457`; of the files in this repository now: `ade7d92eeac1`.
 
 ## Number format on this machine (setup)
 

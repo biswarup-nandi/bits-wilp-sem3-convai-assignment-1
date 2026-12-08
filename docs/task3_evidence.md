@@ -20,7 +20,7 @@ Every case starts from the seed database and empty memory (scripts/run_case.py).
 
 Model in every run: Qwen/Qwen3-4B-Instruct-2507 (revision cdbee75f, bfloat16, cpu, hf-transformers 5.24.0, torch 2.15.0+cpu, greedy when temperature is 0). Torch threads per process: 4, 8, 16.
 
-Code SHA-256 of the files in this repository now: `89d7df01aab1`. The main Task 3 runs used `40d04b3e23be`; the fix-check runs used `89d7df01aab1` (the code in this repository now), `ca51fc333123`. Prompt files in `prompts/` now: `baseline_planner_prompt.md` `479a7cb07ccc`, `nlu_prompt.md` `ddad454a71b7`, `planner_prompt.md` `7b599b275255`, `responder_prompt.md` `af72426103b5`, `system_prompt.md` `99b4a1b58c66`.
+Code SHA-256 of the files in this repository now: `ade7d92eeac1`. The main Task 3 runs used `40d04b3e23be`; the fix-check runs used `89d7df01aab1`, `ca51fc333123`. Prompt files in `prompts/` now: `baseline_planner_prompt.md` `479a7cb07ccc`, `nlu_prompt.md` `ddad454a71b7`, `planner_prompt.md` `7b599b275255`, `responder_prompt.md` `af72426103b5`, `system_prompt.md` `99b4a1b58c66`.
 
 ## 3(a) Tool input definitions (generated from `ToolRegistry`)
 

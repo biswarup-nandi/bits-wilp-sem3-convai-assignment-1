@@ -29,7 +29,7 @@ Model and set-up (as in the first Task 1 run and Tasks 2 and 3):
 - **Model:** `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f`, bfloat16, greedy decoding, on the CPU (AMD Ryzen AI Max+ 395, 16 cores, 48 GB, Windows 11) with Hugging Face transformers 5.24 and torch 2.15.
 - **Faults:** profile `P0_clean` (no injected faults), as the test plan prescribes for the 4(b) and 4(e) comparisons, so that only the variable under test changes. FT-08 keeps its scripted restart.
 - **Processes:** two runs side by side, 8 torch threads each, so the times of the four short-term strategies can be compared with each other but not with Tasks 1 to 3. The prompt-size benchmark ran alone, with 16 threads, as a single ServiceMate process would.
-- **Code:** every Task 4 run used the same code, `92c230106fea`, which is the code in this repository ([`task4_evidence.md`](task4_evidence.md), Runs).
+- **Code:** every Task 4 run used the same code, `92c230106fea`, the code of the Task 4 commit (`4e9e872`). Tasks 5 and 6 changed the code since; it is now `ade7d92eeac1` ([`task4_evidence.md`](task4_evidence.md), Runs).
 
 **What was run**
 

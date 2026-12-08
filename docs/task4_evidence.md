@@ -21,7 +21,7 @@ Every log below holds real runs of `scripts/run_case.py` (or of the benchmark). 
 | logs/task4_privacy_runs.jsonl | run-20261206-232836 | 61296 | 92c230106fea | notes | P0_clean | 4,000 | priority | - | 8 | PRIV-01 OOS-02 BR-04 MD-01 FT-08 |
 | logs/task4_prefill_benchmark.jsonl | run-20261207-001700 | - | 92c230106fea | notes | P0_clean | 4,000 | priority | - | 16 | Task 4(e): prompt-size benchmark |
 
-Code SHA-256 of the files in this repository now: `92c230106fea`.
+Code SHA-256 of the files in this repository now: `ade7d92eeac1`.
 
 ## 4(a) Conversation state after each turn (from the `state_saved` snapshots)
 
