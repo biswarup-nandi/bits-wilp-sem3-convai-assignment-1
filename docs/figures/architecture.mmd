@@ -29,7 +29,7 @@ flowchart TB
         PR[/"prompts/: system_prompt.md, nlu_prompt.md,<br/>planner_prompt.md, responder_prompt.md,<br/>baseline_planner_prompt.md"/]
         STM["<b>Short-term memory</b><br/>short_term.py: ShortTermMemory<br/>history(), notes_text(), after_turn()<br/>window / full / notes / summary"]
         CTX["context.py: ContextBuilder.build()<br/>prompt parts, tokens per part, budget 4,000;<br/>cut strategy: priority (or in_order)"]
-        LLM["llm.py: HFLocalLLM.chat()<br/>Qwen3-4B-Instruct-2507, local CPU<br/>(or OpenAICompatLLM.chat())"]
+        LLM["llm.py: HFLocalLLM.chat()<br/>PrefixCache: reuses the prompt prefix shared<br/>with the step's previous call (Task 5)<br/>Qwen3-4B-Instruct-2507, local CPU<br/>(or OpenAICompatLLM.chat())"]
         PR -.-> CTX --> LLM
         STM --> CTX
     end

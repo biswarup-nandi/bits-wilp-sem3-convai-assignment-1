@@ -43,7 +43,7 @@ cp .env.example .env    # optional: change the model, backend or fault profile
 
 The default LLM is `Qwen/Qwen3-4B-Instruct-2507` (Apache-2.0), pinned to revision `cdbee75f`. It runs locally with Hugging Face transformers. The first run downloads about 8 GB into the Hugging Face cache. On the CPU used here (16 torch threads), one LLM call took 10-48 s (median 21 s) in the reported run, so an agent turn takes 2-3 minutes. To use a hosted or Ollama model instead, set `SM_LLM_BACKEND=openai`, plus `SM_LLM_BASE_URL`, `SM_LLM_MODEL` and `SM_LLM_API_KEY` in `.env`.
 
-Since Task 5 the prefix cache is on by default (`SM_LLM_PREFIX_CACHE=1`): a call reuses the part of its prompt it shares with the previous call of the same step, which leaves the outputs unchanged and roughly halves the time per turn. Tasks 1 to 4 ran without it; set `SM_LLM_PREFIX_CACHE=0` to repeat them as they ran. On a CPU without bfloat16 instructions, such as the Intel i9-11900K that Task 5 used, set `SM_LLM_DTYPE=float32`: it is about twice as fast there.
+Since Task 5 the prefix cache is on by default (`SM_LLM_PREFIX_CACHE=1`): a call reuses the part of its prompt it shares with the previous call of the same step. It left all 296 LLM outputs of the 46 core cases unchanged and cut their LLM time by 39% (median turn 116.5 s to 74.8 s on the Task 5 machine). Tasks 1 to 4 ran without it; set `SM_LLM_PREFIX_CACHE=0` to repeat them as they ran. On a CPU without bfloat16 instructions, such as the Intel i9-11900K that Task 5 used, set `SM_LLM_DTYPE=float32`: it was 1.7 times as fast there.
 
 ## Run
 

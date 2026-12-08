@@ -54,7 +54,7 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 | Pattern handlers | `conversation_manager.py: _do_<pattern>()`, `_execute()` | Fixed workflows and direct tool calls. `_execute()` runs confirmed changes. |
 | ReAct agent | `agent.py: ReActAgent.run()`, `_think()`, `precheck()` | Think, act, observe loop for multi-step requests. Code checks every proposed change. |
 | Responder | `responder.py: Responder.compose()`, `check()` | The LLM writes the reply from verified facts. Code guards then check it. |
-| LLM | `llm.py: HFLocalLLM.chat()`, or `OpenAICompatLLM.chat()` | Runs an LLM call and returns prompt and completion token counts. |
+| LLM | `llm.py: HFLocalLLM.chat()`, or `OpenAICompatLLM.chat()` | Runs an LLM call and returns prompt and completion token counts. Since Task 5, `PrefixCache` reuses the prompt prefix a call shares with the previous call of the same step, and the call reports its cached tokens. |
 | Context builder | `context.py: ContextBuilder.build()` | Builds each prompt from named parts and counts the tokens of each part against a budget. Since Task 4 it also decides what to cut when space runs short. |
 | Short-term memory (Task 4) | `short_term.py: ShortTermMemory` | Chooses what of the current session goes into a prompt: the last messages plus session notes kept by code (or the whole history, or an LLM summary). |
 | Prompts | `prompts/system_prompt.md`, `nlu_prompt.md`, `planner_prompt.md`, `responder_prompt.md` | The system prompt and the prompt for each step, kept outside the code. |
@@ -87,7 +87,7 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 | Conversation state | Kept outside the LLM in a JSON file per resident, saved after every step | Only in the prompt, or only in process memory | It survives a restart. Pending actions with their keys let a confirmed change resume after a crash (FT-09). |
 | Long-term memory | SQLite: facts (with consent) and dated episodes, filtered by `resident_id` and ranked by keyword match and recency | A vector database; one LLM-written profile | The data is small, a forget request must delete the fact everywhere deterministically, and residents' data must stay separate. Task 4 compares alternatives. |
 | Database | SQLite, with a unique index on live bookings and an idempotency table | JSON files | One transaction saves both the write and its key. The index makes a double booking impossible even if two residents book at once. |
-| Model | Local `Qwen3-4B-Instruct-2507` through transformers, pinned revision (Apache-2.0) | A hosted API; a 1.5B model | No API keys and no data leaving the machine. Runs are reproducible and cost nothing. A hosted model can be plugged in through `OpenAICompatLLM` (Task 5). |
+| Model | Local `Qwen3-4B-Instruct-2507` through transformers, pinned revision (Apache-2.0) | A hosted API; a 1.5B model | No API keys and no data leaving the machine. Runs are reproducible and cost nothing. Task 5 measured the smaller alternative (Qwen3-1.7B succeeded in 34 of the 46 cases, against 46) and priced hosted models; a hosted model can be plugged in through `OpenAICompatLLM`. |
 | Replies | The LLM writes from verified findings. Code guards reject invented IDs and unverified success claims, and code writes the confirmation question. | Free LLM text | The resident always confirms the exact action (rule R8), and ServiceMate cannot report success that did not happen. |
 | Logging | JSONL, one event per step, with names and emails masked | Plain-text logs | Every number in the report can be recomputed from the log, and the log holds no personal details. |
 
@@ -376,7 +376,7 @@ Case FT-09: run `run-20261129-222731`, session 2026-12-01T10:00, resident R005.
   - The NLU invents optional slots (`purpose` "none" or "general", `nights` 1). Once it repeated an intent three times (MS-01, 170 output tokens), which also changed the router's reason text. Task 2(c) checks should drop free-text slots not grounded in the message and remove duplicate intents.
   - One reply mentioned a "resident portal" that does not exist (FT-09 turn 3).
   - Some replies say the fee "has been added" to the bill when it "will be added".
-  - On this CPU an agent turn takes 2-3 minutes. GPU inference on Prayogshala and caching the fixed prompt prefix are Task 5 options.
+  - On this CPU an agent turn takes 2-3 minutes. GPU inference on Prayogshala and caching the fixed prompt prefix are Task 5 options. (Task 5 added the prefix cache: the same outputs with 39% less LLM time.)
 
 ## Reproduce
 

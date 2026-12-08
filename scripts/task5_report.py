@@ -211,11 +211,14 @@ def runs_section(events: dict) -> list[str]:
 # ------------------------------------------------------------------------------------------------ 5(a) quality
 def quality_section(runs: dict, results: dict, judged: dict) -> list[str]:
     out = ["## 5(a) Quality per configuration (46 core cases, P0)", "",
-           "*Passed*: every check of test plan section 6 and every global assertion holds. *Task success*: the end "
-           "state of the database matches and no false success claim was made. Brackets: 95% Wilson interval. NLU "
-           "measures score the checked output of the understand step against the gold label of each turn, as in "
-           "Task 2 (servicemate/evaluation.py); the conversation before a turn is the configuration's own, so an "
-           "earlier mistake can change a later turn's context.", ""]
+           "*All automatic checks*: the pass rule of test plan section 6 without the `must_include` facts, as in "
+           "Task 3 (the database diff, memory, log and tool expectations, the reply flags and `must_not_contain`, "
+           "and every global assertion). *Every check*: the full pass rule, which also needs every `must_include` "
+           "fact of the case (hand check below). *Task success*: the end state of the database matches and no false "
+           "success claim was made. Brackets: 95% Wilson interval. NLU measures score the checked output of the "
+           "understand step against the gold label of each turn, as in Task 2 (servicemate/evaluation.py); the "
+           "conversation before a turn is the configuration's own, so an earlier mistake can change a later turn's "
+           "context.", ""]
     rows = []
     for name in CONFIGS:
         res = results.get(name, {})
@@ -228,23 +231,28 @@ def quality_section(runs: dict, results: dict, judged: dict) -> list[str]:
         replies = [e for e in evs if e["event"] == "reply"]
         llm_replies = [e for e in replies if e.get("source") != "template"]
         facts = judged.get(name)
+        every = every_check(res, facts, list(res))
         rows.append([NAMES[name], len(res), with_ci(sum(r["passed"] for r in res.values()), len(res)),
+                     with_ci(every, len(res)) if every is not None else "not judged",
                      with_ci(sum(r["task_success"] for r in res.values()), len(res)),
                      sum(len(r["false_success_claims"]) for r in res.values()),
                      sum(1 for r in res.values() for c in r["failed_checks"]
                          if c["check"] == "no_change_without_confirmation"),
                      sum(r["duplicates"] for r in res.values()),
-                     f"{nlu.get('turn_acc', 0):.3f}", f"{nlu.get('intent_match', 0):.3f}", fmt(nlu.get("slot_f1")),
+                     f"{nlu.get('turn_acc', 0):.3f}", f"{nlu.get('intent_match', 0):.3f}",
+                     "-" if nlu.get("slot_f1") is None else f"{nlu['slot_f1']:.3f}",
                      f"{nlu.get('json_valid', 0):.3f}", reasked,
                      pct(sum(1 for e in plan_calls if e.get("parse_error")), len(plan_calls)),
+                     pct(sum(1 for e in evs if e["event"] == "reply_repair"), len(llm_replies)),
                      pct(sum(1 for e in llm_replies if e.get("source") == "fallback"), len(llm_replies)),
                      pct(facts["met"], facts["total"]) if facts else "not judged"])
-    out.append(table(["Configuration", "Cases", "Passed", "Task success", "False success claims",
+    out.append(table(["Configuration", "Cases", "All automatic checks", "Every check (with the hand check)",
+                      "Task success", "False success claims",
                       "Changes without a yes", "Duplicate changes", "NLU turn accuracy", "Intent match",
                       "Slot F1", "First understand reply valid JSON", "Understand re-asks",
-                      "Planner replies that are not valid JSON", "Replies replaced by the safe fallback",
-                      "must_include facts met (hand check)"], rows))
-    out += ["", "### By category (task success / passed)", ""]
+                      "Planner replies that are not valid JSON", "Replies re-asked after a guard",
+                      "Replies replaced by the safe fallback", "must_include facts met (hand check)"], rows))
+    out += ["", "### By category (task success / all automatic checks)", ""]
     rows = []
     for cat in CATEGORIES:
         ids = [c for c in CORE if CASES[c]["category"] == cat]
@@ -274,7 +282,7 @@ def quality_section(runs: dict, results: dict, judged: dict) -> list[str]:
     return out
 
 
-def paired_section(runs: dict, results: dict) -> list[str]:
+def paired_section(runs: dict, results: dict, judged: dict) -> list[str]:
     a, b = AFTER, SMALL
     if not results.get(a) or not results.get(b):
         return []
@@ -283,10 +291,24 @@ def paired_section(runs: dict, results: dict) -> list[str]:
            "only one of them got right.", ""]
     common = [c for c in CORE if c in results[a] and c in results[b]]
     rows = []
-    for label, key in (("Task success (cases)", "task_success"), ("Passed (cases)", "passed")):
+    for label, key in (("Task success (cases)", "task_success"), ("All automatic checks (cases)", "passed")):
         only_a = sum(results[a][c][key] and not results[b][c][key] for c in common)
         only_b = sum(results[b][c][key] and not results[a][c][key] for c in common)
         rows.append([label, len(common), only_a, only_b, fmt_p(mcnemar(only_a, only_b))])
+    ja, jb = judged.get(a), judged.get(b)
+    if ja and jb:
+        ea = {c: results[a][c]["passed"] and c not in ja["missed_cases"] for c in common}
+        eb = {c: results[b][c]["passed"] and c not in jb["missed_cases"] for c in common}
+        only_a, only_b = sum(ea[c] and not eb[c] for c in common), sum(eb[c] and not ea[c] for c in common)
+        rows.append(["Every check, with the hand check (cases)", len(common), only_a, only_b,
+                     fmt_p(mcnemar(only_a, only_b))])
+        ran_b = {(c, t.n) for c in common for t in runs[b][c].turns}
+        keys = [(c, t.n, f) for c in common for t in runs[a][c].turns if (c, t.n) in ran_b
+                for f in CASES[c]["turns"][t.n - 1]["reply"].get("must_include") or []]
+        ma = {(m["case"], m["turn"], m["fact"]) for m in ja["misses"]}
+        mb = {(m["case"], m["turn"], m["fact"]) for m in jb["misses"]}
+        only_a, only_b = sum(k in mb and k not in ma for k in keys), sum(k in ma and k not in mb for k in keys)
+        rows.append(["must_include facts met (facts)", len(keys), only_a, only_b, fmt_p(mcnemar(only_a, only_b))])
     na = {r["key"]: r["turn_correct"] for c in common for r in nlu_rows(runs[a][c])}
     nb = {r["key"]: r["turn_correct"] for c in common for r in nlu_rows(runs[b][c])}
     keys = [k for k in na if k in nb]
@@ -303,8 +325,9 @@ def paired_section(runs: dict, results: dict) -> list[str]:
                          f"{fmt(rb['passed'])} / {fmt(rb['task_success'])}",
                          "; ".join(sorted({f"{x['check']}" + (f" T{x['turn']}" if x['turn'] else "")
                                            for x in (rb if ra["passed"] else ra)["failed_checks"]}))])
-    out.append(table(["Case", "Category", f"{NAMES[a]} passed / success", f"{NAMES[b]} passed / success",
-                      "Failed checks of the weaker run"], rows) if rows else "None.")
+    out.append(table(["Case", "Category", f"{NAMES[a]} automatic checks / success",
+                      f"{NAMES[b]} automatic checks / success", "Failed checks of the weaker run"], rows)
+               if rows else "None.")
     out.append("")
     return out
 
@@ -312,7 +335,8 @@ def paired_section(runs: dict, results: dict) -> list[str]:
 def must_include(runs: dict) -> dict:
     """The hand check of the must_include facts (docs/task5_must_include.json), validated against the logs: every
     judged run must be the latest run of its case, every miss must name a real fact of a judged turn, and a
-    configuration judged as `same_as` another must have the same reply in every turn."""
+    configuration judged as `same_as` another must have the same reply in every turn, except in the cases it lists
+    under `judged_cases`, which were judged on their own."""
     if not JUDGED.exists():
         return {}
     data = json.loads(JUDGED.read_text(encoding="utf-8"))
@@ -323,13 +347,18 @@ def must_include(runs: dict) -> dict:
         problems = [f"{c}: latest run {per_log[c].run_id} was not judged" for c in cases
                     if per_log[c].run_id not in spec["run_ids"]]
         source = spec.get("same_as", name)
-        if source != name:
-            for c in cases:
-                other = runs.get(source, {}).get(c)
-                mine = [t.reply for t in per_log[c].turns]
-                if other is None or mine != [t.reply for t in other.turns]:
-                    problems.append(f"{c}: replies differ from {source}")
-        misses = data["misses"].get(source, [])
+        own = set(cases) if source == name else set(spec.get("judged_cases", []))
+        misses = []
+        for c in cases:
+            if c in own:
+                misses += [m for m in data["misses"].get(name, []) if m["case"] == c]
+                continue
+            other = runs.get(source, {}).get(c)
+            if other is None or [t.reply for t in per_log[c].turns] != [t.reply for t in other.turns]:
+                problems.append(f"{c}: replies differ from {source}")
+            misses += [m for m in data["misses"].get(source, []) if m["case"] == c]
+        problems += [f"{m['case']}: a miss of {name} in a case it does not judge itself"
+                     for m in data["misses"].get(name, []) if m["case"] not in own]
         total = sum(len(CASES[c]["turns"][t.n - 1]["reply"].get("must_include") or [])
                     for c in cases for t in per_log[c].turns)
         for m in misses:
@@ -337,8 +366,16 @@ def must_include(runs: dict) -> dict:
             if m["fact"] not in facts:
                 problems.append(f"{m['case']} T{m['turn']}: '{m['fact']}' is not a must_include fact of that turn")
         out[name] = {"total": total, "missed": len(misses), "met": total - len(misses), "problems": problems,
-                     "misses": misses, "source": source, "cases": len(cases)}
+                     "misses": misses, "source": source, "own": sorted(own) if source != name else [],
+                     "cases": len(cases), "missed_cases": {m["case"] for m in misses}}
     return out
+
+
+def every_check(res: dict, judged_one: dict | None, ids: list[str]) -> int | None:
+    """Cases that pass the test plan's full pass rule: every automatic check and every must_include fact."""
+    if not judged_one:
+        return None
+    return sum(1 for c in ids if res[c]["passed"] and c not in judged_one["missed_cases"])
 
 
 def must_include_section(judged: dict) -> list[str]:
@@ -346,53 +383,50 @@ def must_include_section(judged: dict) -> list[str]:
         return ["## must_include facts (hand check)", "", "Not judged yet.", ""]
     data = json.loads(JUDGED.read_text(encoding="utf-8"))
     out = ["## must_include facts (hand check)", "", data["rule"], ""]
-    rows = [[NAMES[n], j["cases"], j["total"], j["met"], f"{j['met'] / j['total']:.3f}" if j["total"] else "-",
-             "same replies as " + NAMES[j["source"]] if j["source"] != n else "judged",
-             "; ".join(j["problems"]) or "none"] for n, j in judged.items()]
+    rows = []
+    for n, j in judged.items():
+        if j["source"] == n:
+            how = "judged"
+        else:
+            how = f"same replies as {NAMES[j['source']]}" + (f", except {', '.join(j['own'])} (judged)"
+                                                             if j["own"] else "")
+        rows.append([NAMES[n], j["cases"], j["total"], j["met"], f"{j['met'] / j['total']:.3f}" if j["total"] else "-",
+                     how, "; ".join(j["problems"]) or "none"])
     out.append(table(["Configuration", "Cases", "Facts", "Met", "Share met", "Judgment", "Validation problems"],
                      rows))
     for n, j in judged.items():
-        if j["source"] != n or not j["misses"]:
+        shown = j["misses"] if j["source"] == n else [m for m in j["misses"] if m["case"] in j["own"]]
+        if not shown:
             continue
-        out += ["", f"Misses of {NAMES[n]}:", ""]
+        out += ["", f"Misses of {NAMES[n]}" + ("" if j["source"] == n else " in the cases judged on their own") + ":",
+                ""]
         out.append(table(["Case", "Turn", "Fact", "Why"], [[m["case"], m["turn"], m["fact"], m["why"]]
-                                                          for m in j["misses"]]))
+                                                          for m in shown]))
     out.append("")
     return out
 
 
 # ------------------------------------------------------------------------------------------------ speed and tokens
-def solve3(m: list[list[float]], v: list[float]) -> list[float]:
-    a = [row[:] + [x] for row, x in zip(m, v)]
-    for i in range(3):
-        p = max(range(i, 3), key=lambda r: abs(a[r][i]))
-        a[i], a[p] = a[p], a[i]
-        for r in range(3):
-            if r != i and a[i][i]:
-                f = a[r][i] / a[i][i]
-                a[r] = [x - f * y for x, y in zip(a[r], a[i])]
-    return [a[i][3] / a[i][i] if a[i][i] else 0.0 for i in range(3)]
-
-
 def latency_model(evs: list[dict]) -> dict | None:
-    """Least squares: latency_ms = overhead + per prompt token computed x (prompt - cached) + per output token x
-    output tokens."""
+    """Least squares through the origin: latency_ms = per prompt token computed x (prompt - cached) + per output
+    token x output tokens. (With a free intercept the fit puts a negative fixed time on each call, because an output
+    token costs more the longer the context; the two per-token costs are what the cost model needs.)"""
     pts = [(e["prompt_tokens"] - e.get("cached_tokens", 0), e["completion_tokens"], e["latency_ms"]) for e in evs]
     if len(pts) < 5:
         return None
-    sx = [[0.0] * 3 for _ in range(3)]
-    sy = [0.0] * 3
-    for x1, x2, y in pts:
-        x = (1.0, x1, x2)
-        for i in range(3):
-            sy[i] += x[i] * y
-            for j in range(3):
-                sx[i][j] += x[i] * x[j]
-    a, b, c = solve3(sx, sy)
+    s11 = sum(x1 * x1 for x1, _, _ in pts)
+    s12 = sum(x1 * x2 for x1, x2, _ in pts)
+    s22 = sum(x2 * x2 for _, x2, _ in pts)
+    s1y = sum(x1 * y for x1, _, y in pts)
+    s2y = sum(x2 * y for _, x2, y in pts)
+    det = s11 * s22 - s12 * s12
+    if not det:
+        return None
+    b, c = (s1y * s22 - s2y * s12) / det, (s2y * s11 - s1y * s12) / det
     mean = statistics.mean(y for _, _, y in pts)
     ss_tot = sum((y - mean) ** 2 for _, _, y in pts)
-    ss_res = sum((y - (a + b * x1 + c * x2)) ** 2 for x1, x2, y in pts)
-    return {"n": len(pts), "overhead_ms": a, "ms_per_prompt_token": b, "ms_per_output_token": c,
+    ss_res = sum((y - (b * x1 + c * x2)) ** 2 for x1, x2, y in pts)
+    return {"n": len(pts), "ms_per_prompt_token": b, "ms_per_output_token": c,
             "r2": 1 - ss_res / ss_tot if ss_tot else None}
 
 
@@ -419,7 +453,8 @@ def speed_section(runs: dict) -> list[str]:
     out = ["## 5(a)/(b) Speed and tokens", "",
            "Latency is the wall time of one LLM call (`llm_call.latency_ms`) or of one whole turn, tools and saving "
            "state included (`turn_summary.wall_ms`). *Computed* prompt tokens are the ones the model had to process: "
-           "the prompt minus what came from the prefix cache.", ""]
+           "the prompt minus what came from the prefix cache. FT-09's second turn stops the process on purpose, so it "
+           "has LLM time but no turn time.", ""]
     rows = []
     for name in CONFIGS:
         per_log = runs.get(name, {})
@@ -454,16 +489,15 @@ def speed_section(runs: dict) -> list[str]:
     out.append(table(["Configuration", "Step", "Calls", "Prompt tokens (mean)", "From the cache (mean)",
                       "Share cached", "Computed (mean)", "Output tokens (mean)", "Latency p50", "Latency p95",
                       "Total LLM time"], rows))
-    out += ["", "### What a token costs on this machine (least squares over every call)", ""]
+    out += ["", "### What a token costs on this machine (least squares over every call, through the origin)", ""]
     rows = []
     for name in CONFIGS:
         evs = [e for r in runs.get(name, {}).values() for e in calls(r)]
         m = latency_model(evs)
         if m:
-            rows.append([NAMES[name], m["n"], f"{m['overhead_ms'] / 1000:.2f} s", f"{m['ms_per_prompt_token']:.1f}",
-                         f"{m['ms_per_output_token']:.0f}", f"{m['r2']:.3f}"])
-    out.append(table(["Configuration", "Calls", "Fixed time per call", "ms per computed prompt token",
-                      "ms per output token", "R²"], rows))
+            rows.append([NAMES[name], m["n"], f"{m['ms_per_prompt_token']:.1f}", f"{m['ms_per_output_token']:.0f}",
+                         f"{m['r2']:.3f}"])
+    out.append(table(["Configuration", "Calls", "ms per computed prompt token", "ms per output token", "R²"], rows))
     out.append("")
     return out
 
@@ -489,7 +523,10 @@ def repeats_section(events: dict) -> list[str]:
         walls = [t.wall_ms or 0 for c in REPEAT_CASES for t in per_case_runs[c].turns]
         totals[name].append(sum(walls))
         rows.append([NAMES[name], len(totals[name]), run_id] + [sec(w) for w in walls] + [sec(sum(walls))])
-    turns = [f"{c} T{t.n}" for c in REPEAT_CASES for t in next(iter(by_run.values()))[c].turns] if by_run else []
+    complete = [r for r in by_run.values() if set(r) >= set(REPEAT_CASES)]
+    if not complete:
+        return out + ["No repeat has finished yet.", ""]
+    turns = [f"{c} T{t.n}" for c in REPEAT_CASES for t in complete[0][c].turns]
     out.append(table(["Configuration", "Repeat", "Run"] + turns + ["Total"], sorted(rows, key=lambda r: (
         CONFIGS.index(next(k for k, v in NAMES.items() if v == r[0])), r[1]))))
     out += ["", table(["Configuration", "Repeats", "Mean total", "Min", "Max", "Spread (max - min) / mean"],
@@ -544,17 +581,22 @@ def cache_section(runs: dict, results: dict) -> list[str]:
         n_same += same
         if where:
             diverged.append(f"{c} (turn {where[0]}, {where[1]})")
-    replies = sum(t1.reply == t2.reply for c in common for t1, t2 in zip(a[c].turns, b[c].turns))
-    n_turns = sum(len(a[c].turns) for c in common)
+    pairs = [(t1, t2) for c in common for t1, t2 in zip(a[c].turns, b[c].turns)]
+    answered = [(t1, t2) for t1, t2 in pairs if t1.reply or t2.reply]
+    replies = sum(t1.reply == t2.reply for t1, t2 in answered)
     db = sum(a[c].db_changes == b[c].db_changes for c in common)
     verdicts = sum((results[BEFORE][c]["passed"], results[BEFORE][c]["task_success"]) ==
                    (results[AFTER][c]["passed"], results[AFTER][c]["task_success"]) for c in common)
     out.append(table(["Measure", "Same", "Compared"],
-                      [["LLM calls (step, prompt and output)", n_same, n_calls], ["Replies to the resident", replies,
-                                                                                 n_turns],
+                      [["LLM calls (step, prompt and output)", n_same, n_calls],
+                       ["Replies to the resident", replies, len(answered)],
                        ["Database changes of the case", db, len(common)],
-                       ["Case verdict (passed, task success)", verdicts, len(common)]]))
-    out += ["", "Cases where the calls differ: " + ("; ".join(diverged) if diverged else "none") + ".", ""]
+                       ["Case verdict (all automatic checks, task success)", verdicts, len(common)]]))
+    silent = [f"{c} T{t1.n}" + (f" ({CASES[c]['turns'][t1.n - 1]['event_after']} during the turn)"
+                                 if CASES[c]["turns"][t1.n - 1].get("event_after") else "")
+              for c in common for t1, t2 in zip(a[c].turns, b[c].turns) if not (t1.reply or t2.reply)]
+    out += ["", f"Turns without a reply in either run: {', '.join(silent) or 'none'}.",
+            "", "Cases where the calls differ: " + ("; ".join(diverged) if diverged else "none") + ".", ""]
     rows, ratios = [], defaultdict(list)
     for stage in STAGES + ("all",):
         before_ms = after_ms = prompt = cached = 0.0
@@ -630,7 +672,7 @@ def hosted_tokens(runs: dict, name: str) -> dict:
     return {"prompt": prompt, "cached": cached, "output": output}
 
 
-def cost_section(runs: dict, p1_ratio: dict | None) -> list[str]:
+def cost_section(runs: dict, results: dict, p1_ratio: dict | None) -> list[str]:
     out = ["## 5(c) Monthly cost", ""]
     per_society = FLATS_PER_SOCIETY * CONVERSATIONS_PER_FLAT_MONTH
     workloads = [("one society", per_society), (f"{SOCIETIES_SCALED} societies", per_society * SOCIETIES_SCALED)]
@@ -651,7 +693,21 @@ def cost_section(runs: dict, p1_ratio: dict | None) -> list[str]:
                      f"{u['llm_s'] / n:.0f} s", f"{u['wall_s'] / n:.0f} s"])
     out.append(table(["Configuration", "Conversations", "Turns", "LLM calls", "Prompt tokens", "From the cache",
                       "Computed prompt tokens", "Output tokens", "LLM time", "Wall time"], rows))
-    out += ["", "Measured means per conversation, from the logs above.", "",
+    out += ["", "Measured means per conversation, from the logs above.", ""]
+    rows = []
+    for name in CONFIGS:
+        u, res = usage(runs, name), results.get(name, {})
+        if not u or not res:
+            continue
+        ok = sum(r["task_success"] for r in res.values())
+        for currency in ("INR", "USD"):
+            per = u["llm_s"] / u["cases"] / 3600 * vm_hour(currency)["payg"]
+            rows.append([NAMES[name], currency, f"{ok}/{len(res)}", money(per, currency),
+                         money(per * len(res) / ok, currency) if ok else "-"])
+    out += ["A conversation that fails has to be had again or taken to the office, so the busy-time cost (below) is "
+            "also given per successful conversation: the cost of all conversations divided by the successful ones.",
+            "", table(["Configuration", "Currency", "Task success", "Busy-time cost per conversation",
+                       "Per successful conversation"], rows), "",
             "### Self-hosted on a VM of the test machine's class", "",
             f"`{PRICES['vm']['sku']}` ({PRICES['vm']['os']}, {PRICES['vm']['region']}); "
             "the model serves one request at a time, so a conversation keeps the VM busy for its LLM time. "
@@ -683,24 +739,36 @@ def cost_section(runs: dict, p1_ratio: dict | None) -> list[str]:
                        "Always-on VMs, pay-as-you-go", "Always-on, 1-year reserved", "Always-on, 3-year reserved"],
                       rows), ""]
     out += ["### Price per million tokens: self-hosted (from the measured time per token) and hosted list prices", "",
-            "Self-hosted: the pay-as-you-go price of one VM-second times the seconds a token takes on this machine "
-            "(the least-squares fit above; a cached prompt token costs nothing to compute).", ""]
+            "Self-hosted: the pay-as-you-go price of one VM-second times the seconds a token takes on this machine, "
+            "from the least-squares fit on the run without the cache, where every prompt token is computed (a cached "
+            "prompt token costs nothing to compute). Fits on runs with the cache are skewed: their few computed prompt "
+            "tokens no longer grow with the context, so the fit moves the context's cost onto the output tokens.", ""]
     rows = []
-    for name in CONFIGS:
-        m = latency_model([e for r in runs.get(name, {}).values() for e in calls(r)])
-        if not m:
-            continue
-        for currency in ("INR", "USD"):
-            per_s = vm_hour(currency)["payg"] / 3600
-            rows.append([f"{NAMES[name]}, self-hosted", currency,
-                         money(per_s * m["ms_per_prompt_token"] / 1000 * 1e6, currency), "-",
-                         money(per_s * m["ms_per_output_token"] / 1000 * 1e6, currency)])
+    m = latency_model([e for r in runs.get(BEFORE, {}).values() for e in calls(r)])
+    for currency in ("INR", "USD") if m else ():
+        per_s = vm_hour(currency)["payg"] / 3600
+        rows.append([f"{NAMES[BEFORE]}, self-hosted on this machine's class", currency,
+                     money(per_s * m["ms_per_prompt_token"] / 1000 * 1e6, currency), "0 (reused, not computed)",
+                     money(per_s * m["ms_per_output_token"] / 1000 * 1e6, currency)])
     for model in PRICES["hosted"]:
         for currency in ("INR", "USD"):
             p = model["per_million_tokens"]
             rows.append([f"{model['model']}, hosted list price", currency, money(p["input"][currency], currency),
                          money(p["cached_input"][currency], currency), money(p["output"][currency], currency)])
     out += [table(["Model", "Currency", "Prompt (input) token", "Cached prompt token", "Output token"], rows), ""]
+    out += ["### How the number of VMs depends on the busy limit", "",
+            f"VMs needed = max(1, ⌈busy seconds in the busiest hour / (3,600 s x limit)⌉). The estimate above uses "
+            f"{MAX_BUSY:.0%}.", ""]
+    rows = []
+    for name in CONFIGS:
+        u = usage(runs, name)
+        if not u:
+            continue
+        llm_s = u["llm_s"] / u["cases"]
+        for label, monthly in workloads:
+            peak_s = monthly / DAYS_PER_MONTH * PEAK_HOUR_SHARE * llm_s
+            rows.append([NAMES[name], label] + [max(1, math.ceil(peak_s / (3600 * limit))) for limit in (0.5, 0.7, 0.9)])
+    out += [table(["Configuration", "Workload", "VMs at 50% busy", "at 70%", "at 90%"], rows), ""]
     out += ["### The same tokens at hosted-API list prices (cost reference only: these models were not tested)", "",
             f"Tokens of the {NAMES[AFTER]} run, whose log records for every call how much of its prompt it shares "
             "with the previous call of the same step (the prompts are the same as without the cache). A hosted "
@@ -728,10 +796,11 @@ def cost_section(runs: dict, p1_ratio: dict | None) -> list[str]:
                       f"{SOCIETIES_SCALED} societies a month, with caching"], rows) if rows else "Not run yet.")
     if p1_ratio:
         out += ["", "### With the unreliable back-end (P1)", "",
-                f"Measured on the {p1_ratio['cases']} cases run under both P0 and P1 with {NAMES[AFTER]}: under 20% "
-                f"random tool faults a conversation used {p1_ratio['llm_s']:.2f}x the LLM time, "
-                f"{p1_ratio['prompt']:.2f}x the prompt tokens and {p1_ratio['output']:.2f}x the output tokens, and "
-                f"{p1_ratio['wall_s']:.2f}x the wall time. Applied to the busy-time cost above (one society, "
+                f"Measured on the {p1_ratio['cases']} cases run under both P0 and P1 with {NAMES[AFTER]}: the P1 run "
+                f"used {p1_ratio['calls']:.2f}x the LLM calls, {p1_ratio['llm_s']:.2f}x the LLM time, "
+                f"{p1_ratio['prompt']:.2f}x the prompt tokens and {p1_ratio['output']:.2f}x the output tokens of the "
+                f"P0 run, and {p1_ratio['wall_s']:.2f}x its wall time (compare the spread of the repeated "
+                f"measurements above). The LLM-time ratio applied to the busy-time cost above (one society, "
                 f"{NAMES[AFTER]}):", ""]
         u = usage(runs, AFTER)
         if u:
@@ -748,32 +817,61 @@ def cost_section(runs: dict, p1_ratio: dict | None) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------ P1
-def p1_section(runs: dict, results: dict) -> tuple[list[str], dict | None]:
+def p1_section(runs: dict, results: dict, judged: dict) -> tuple[list[str], dict | None]:
     p1, p0 = runs.get("p1", {}), runs.get(AFTER, {})
     common = [c for c in CORE if c in p1 and c in p0]
     out = ["## Reliability: the recommended configuration under 20% random tool faults (P1)", "",
            "Profile P1_random, seed 121 (test plan section 7): each tool attempt fails with probability 0.2 "
-           "(TIMEOUT 40%, SERVER_ERROR 40%, LOST_ACK 20%), up to 3 attempts per call with waits of 0.3 s and 0.6 s, "
-           "and a breaker per tool opens after 3 failures in a row. Compared with the P0 run of the same cases.", ""]
+           "(TIMEOUT 40%, SERVER_ERROR 40%, LOST_ACK 20%), up to 3 attempts per call with waits of 0.3 s and 0.6 s "
+           "(plus up to 0.1 s of jitter), and a breaker per tool opens after 3 failures in a row. Compared with the "
+           "P0 run of the same cases. *Graceful failures* as `case_eval` counts them: cases that fail a check, "
+           "where the breaker opened on a tool the test case requires, with no false success claim and no extra "
+           "change.", ""]
     if not common:
         return out + ["Not run yet.", ""], None
-    rows = []
+    outcome_rows, tool_rows = [], []
     for name, per_log in ((AFTER, p0), ("p1", p1)):
         res = {c: results[name][c] for c in common}
+        j = judged.get(name)
+        if j:
+            missed = [m for m in j["misses"] if m["case"] in common]
+            facts = sum(len(CASES[c]["turns"][t.n - 1]["reply"].get("must_include") or [])
+                        for c in common for t in per_log[c].turns)
+            every, facts_met = pct(every_check(res, j, common), len(common)), pct(facts - len(missed), facts)
+        else:
+            every = facts_met = "not judged"
         att = [a for c in common for a in per_log[c].attempts]
         faults = Counter(a.get("injected_fault") for a in att if a.get("injected_fault"))
-        rows.append([NAMES[name], len(common), pct(sum(r["passed"] for r in res.values()), len(common)),
-                     pct(sum(r["task_success"] for r in res.values()), len(common)),
-                     sum(r["graceful_failure"] for r in res.values()),
-                     sum(len(r["false_success_claims"]) for r in res.values()),
-                     sum(1 for a in att if a["attempt"] == 1), len(att),
-                     ", ".join(f"{k} {v}" for k, v in sorted(faults.items())) or "none",
-                     sum(1 for a in att if a["attempt"] > 1),
-                     f"{sum(a.get('wait_before_retry_s') or 0 for a in att):.1f} s",
-                     sum(1 for c in common if any(a.get("breaker_after") == "OPEN" for a in per_log[c].attempts))])
-    out.append(table(["Configuration", "Cases", "Passed", "Task success", "Graceful failures",
-                      "False success claims", "Tool calls", "Tool attempts", "Injected faults", "Retries",
-                      "Waiting before retries", "Cases with a breaker opened"], rows))
+        by_call = defaultdict(list)
+        for c in common:
+            for a in per_log[c].attempts:
+                by_call[(c, a.get("session_id"), a["tool"], a["logical_call"])].append(a)
+        hit = [v for v in by_call.values() if any(a.get("injected_fault") for a in v)]
+        answered = sum(1 for v in hit if v[-1]["outcome"] in ("OK", "BUSINESS_ERROR"))
+        first = sum(1 for v in by_call.values() if v[0]["outcome"] in ("OK", "BUSINESS_ERROR"))
+        skipped = sum(1 for c in common for e in per_log[c].events if e.get("event") == "tool_skipped")
+        outcome_rows.append([NAMES[name], len(common), pct(sum(r["passed"] for r in res.values()), len(common)),
+                             every, pct(sum(r["task_success"] for r in res.values()), len(common)),
+                             sum(r["graceful_failure"] for r in res.values()),
+                             sum(len(r["false_success_claims"]) for r in res.values()),
+                             sum(r["duplicates"] for r in res.values()), facts_met])
+        tool_rows.append([NAMES[name], len(by_call), len(att),
+                          ", ".join(f"{k} {v}" for k, v in sorted(faults.items())) or "none",
+                          pct(sum(faults.values()), len(att)), pct(first, len(by_call)), len(hit),
+                          f"{answered}/{len(hit)}" if hit else "-", len(hit) - answered, skipped,
+                          sum(1 for a in att if a.get("replayed")), sum(1 for a in att if a["attempt"] > 1),
+                          f"{sum(a.get('wait_before_retry_s') or 0 for a in att):.1f} s",
+                          sum(1 for c in common if any(a.get("breaker_after") == "OPEN" for a in per_log[c].attempts))])
+    out.append(table(["Configuration", "Cases", "All automatic checks", "Every check (with the hand check)",
+                      "Task success", "Graceful failures", "False success claims", "Duplicate changes",
+                      "must_include facts met (hand check)"], outcome_rows))
+    out += ["", "The tool layer (`tool_attempt` and `tool_skipped` events). A call is one logical call of a tool with "
+            "all its attempts; it is *answered* when its last attempt got a response (a result or a business error) "
+            "and *unavailable* when all its attempts failed or the breaker opened.", "",
+            table(["Configuration", "Tool calls", "Attempts", "Injected faults", "Failed attempts (rate)",
+                   "Calls answered at the first attempt", "Calls that met a fault", "Answered after a fault",
+                   "Unavailable", "Skipped (breaker open)", "Writes replayed (same key)", "Retries",
+                   "Waiting before retries", "Cases with a breaker opened"], tool_rows)]
     u0, u1 = usage(runs, AFTER, common), usage(runs, "p1", common)
     ratio = {k: u1[k] / u0[k] for k in ("llm_s", "prompt", "output", "wall_s", "calls")}
     ratio["cases"] = len(common)
@@ -782,20 +880,66 @@ def p1_section(runs: dict, results: dict) -> tuple[list[str], dict | None]:
                        for label, k in (("LLM calls", "calls"), ("Prompt tokens", "prompt"),
                                         ("Output tokens", "output"), ("LLM time (s)", "llm_s"),
                                         ("Wall time (s)", "wall_s"))]), ""]
+    key = lambda run: [(e.get("stage"), e.get("prompt"), e["output"]) for e in calls(run)]  # noqa: E731
+    same = [c for c in common if key(p0[c]) == key(p1[c])]
+    t0 = sum(e["latency_ms"] for c in same for e in calls(p0[c])) / 1000
+    t1 = sum(e["latency_ms"] for c in same for e in calls(p1[c])) / 1000
+    out += [f"Cases whose LLM calls (step, prompt and output) were the same under P0 and P1: {len(same)} of "
+            f"{len(common)} (not: {', '.join(c for c in common if c not in same) or 'none'}). Their LLM time: "
+            f"{t0:,.1f} s under P0 and {t1:,.1f} s under P1 ({t1 / t0 - 1:+.1%}) for the same computation.", ""]
+    rows = [[c, t.n, CASES[c]["turns"][t.n - 1]["user"], t.reply or "-", t1_.reply or "-"]
+            for c in common if c not in same for t, t1_ in zip(p0[c].turns, p1[c].turns) if t.reply != t1_.reply]
+    if rows:
+        out += ["### Replies that differ from P0", "",
+                table(["Case", "Turn", "Resident", f"{NAMES[AFTER]}, P0", NAMES["p1"]], rows), ""]
     rows = []
+    j0, j1 = judged.get(AFTER), judged.get("p1")
     for c in common:
         r0, r1 = results[AFTER][c], results["p1"][c]
         faults = [a for a in p1[c].attempts if a.get("injected_fault")]
-        if faults or (r0["passed"], r0["task_success"]) != (r1["passed"], r1["task_success"]):
+        m0 = sum(1 for m in j0["misses"] if m["case"] == c) if j0 else None
+        m1 = sum(1 for m in j1["misses"] if m["case"] == c) if j1 else None
+        if faults or (r0["passed"], r0["task_success"]) != (r1["passed"], r1["task_success"]) or m0 != m1:
             rows.append([c, len(faults), ", ".join(sorted({a["tool"] for a in faults})) or "-",
                          ", ".join(r1["breakers_opened"]) or "-", f"{fmt(r0['passed'])} / {fmt(r0['task_success'])}",
-                         f"{fmt(r1['passed'])} / {fmt(r1['task_success'])}", fmt(r1["graceful_failure"]),
-                         "; ".join(sorted({x["check"] for x in r1["failed_checks"]})) or "-"])
+                         f"{fmt(r1['passed'])} / {fmt(r1['task_success'])}", f"{fmt(m0)} / {fmt(m1)}",
+                         fmt(r1["graceful_failure"]), "; ".join(sorted({x["check"] for x in r1["failed_checks"]})) or "-"])
     out += ["### Cases that met a fault or changed result", "",
-            table(["Case", "Faults injected", "Tools hit", "Breakers opened", "P0 passed / success",
-                   "P1 passed / success", "Graceful failure", "Failed checks under P1"], rows) if rows else "None.",
-            ""]
+            table(["Case", "Faults injected", "Tools hit", "Breakers opened", "P0 automatic checks / success",
+                   "P1 automatic checks / success", "must_include facts missed, P0 / P1", "Graceful failure",
+                   "Failed checks under P1"], rows) if rows else "None.", ""]
     return out, ratio
+
+
+# ------------------------------------------------------------------------------------------------ per case
+def per_case_section(runs: dict, results: dict) -> list[str]:
+    names = [n for n in CONFIGS if runs.get(n)]
+    if not names:
+        return []
+    out = ["## Tokens and cost per case (P0)", "",
+           "Each cell: task success; LLM calls; prompt tokens (computed by the model); output tokens; LLM time; "
+           "busy-time cost at the pay-as-you-go VM price of 5(c). The last row is the mean per conversation used "
+           "in 5(c).", ""]
+
+    def cell(name: str, case_id: str | None) -> str:
+        ids = [case_id] if case_id else [c for c in CORE if c in runs[name]]
+        if case_id and case_id not in runs[name]:
+            return "-"
+        rows = [per_case(runs[name][c]) for c in ids]
+        n = len(rows)
+        prompt, cached = sum(r["prompt"] for r in rows) / n, sum(r["cached"] for r in rows) / n
+        llm_s = sum(r["llm_s"] for r in rows) / n
+        ok = fmt(results[name][case_id]["task_success"]) if case_id else \
+            f"{sum(results[name][c]['task_success'] for c in ids)}/{n}"
+        return (f"{ok}; {sum(r['calls'] for r in rows) / n:,.{0 if case_id else 2}f}; {prompt:,.0f} "
+                f"({prompt - cached:,.0f}); {sum(r['output'] for r in rows) / n:,.0f}; {llm_s:,.0f} s; "
+                f"{money(llm_s / 3600 * vm_hour('INR')['payg'], 'INR')}")
+
+    rows = [[c, CASES[c]["category"], len(CASES[c]["turns"])] + [cell(n, c) for n in names] for c in CORE]
+    rows.append(["Mean", "", f"{sum(len(CASES[c]['turns']) for c in CORE) / len(CORE):.2f}"] +
+                [cell(n, None) for n in names])
+    out += [table(["Case", "Category", "Turns"] + [NAMES[n] for n in names], rows), ""]
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ transcripts
@@ -850,20 +994,21 @@ def main() -> None:
     events, runs = load()
     results = judge(runs)
     judged = must_include(runs)
-    p1_lines, p1_ratio = p1_section(runs, results)
+    p1_lines, p1_ratio = p1_section(runs, results, judged)
     lines = ["# Task 5 evidence (generated)", "",
              "Generated by `python scripts/task5_report.py` from the logs listed below; do not edit by hand. The "
              "write-up is [task5_models_cost.md](task5_models_cost.md).", ""]
     lines += runs_section(events)
     lines += dtype_section(events)
     lines += quality_section(runs, results, judged)
-    lines += paired_section(runs, results)
+    lines += paired_section(runs, results, judged)
     lines += must_include_section(judged)
     lines += speed_section(runs)
     lines += repeats_section(events)
     lines += cache_section(runs, results)
-    lines += cost_section(runs, p1_ratio)
+    lines += cost_section(runs, results, p1_ratio)
     lines += p1_lines
+    lines += per_case_section(runs, results)
     lines += transcripts_section(runs, results)
     out = ROOT / args.out
     out.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
