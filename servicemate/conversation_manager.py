@@ -7,6 +7,8 @@ handle_turn(text):
                                                     every tool call goes through reliability.ToolExecutor)
     respond    -> responder.Responder              (LLM + guards, or a template)
     then the conversation state is saved (state.StateStore) and long-term memory updated (memory.MemoryStore).
+Task 6 (own improvement, follow_up.py): a request the back-end outage stopped is kept, offered again in the
+resident's next session (_follow_up_offer), and a "yes" turns it back into the request (_follow_up_answer).
 """
 from __future__ import annotations
 
@@ -20,8 +22,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import __version__
-from .agent import ReActAgent, findings, record_observation
+from . import __version__, follow_up
+from .agent import ReActAgent, findings, record_observation, slot_status, summarize
 from .baseline import PlanOnceAgent
 from .claims import unverified_claims
 from .config import ROOT, Settings
@@ -32,8 +34,8 @@ from .event_log import EventLog, Redactor
 from .llm import make_llm
 from .memory import FACT_LABELS, MemoryStore, short_day
 from .nlu import Intent, Understander
-from .reliability import CircuitBreaker, FaultInjector, ToolExecutor
-from .responder import FLAT_PATTERN, ID_PATTERN, Responder
+from .reliability import READ_BACK, CircuitBreaker, FaultInjector, ToolExecutor
+from .responder import FLAT_PATTERN, ID_PATTERN, Reply, Responder
 from .router import SLOT_FILLING_INTENTS, RouteDecision, restates, route
 from .short_term import GUEST_COUNT, ShortTermMemory, clean_purpose, notes_for_log, render_note, render_notes
 from .state import AWAITING, EXECUTING, ConversationState, PendingAction, StateStore
@@ -163,9 +165,12 @@ class ConversationManager:
         injector = FaultInjector(self.fault_profiles, settings.fault_profile, settings.fault_seed, case_id, scripted)
         threshold = self.fault_profiles["circuit_breaker"]["open_after_consecutive_transient_failures"]
         self.breaker = CircuitBreaker(threshold, self.state.breakers)
-        self.executor = ToolExecutor(self.registry, ctx, injector, self.breaker, self.log,
-                                     self.fault_profiles["retry_policy"], self.state.tool_calls, sleep=sleep,
-                                     seed=settings.fault_seed, persist=self._persist)
+        retry_policy = dict(self.fault_profiles["retry_policy"])
+        if not settings.tool_retries:
+            retry_policy["max_attempts_per_call"] = 1  # the E6.2 comparison: one attempt per call
+        self.executor = ToolExecutor(self.registry, ctx, injector, self.breaker, self.log, retry_policy,
+                                     self.state.tool_calls, sleep=sleep, seed=settings.fault_seed,
+                                     persist=self._persist, read_back=settings.read_back_failed_writes)
         context = ContextBuilder(self.llm, settings.context_budget_tokens, settings.reply_reserve_tokens,
                                  settings.budget_cut_strategy, settings.context_allowance_tokens)
         prompts = load_prompts(settings.prompts_dir)
@@ -215,8 +220,11 @@ class ConversationManager:
         resumed = self._resume_in_flight()
         nlu = self.understander.understand(text, st, self.clock.now(), self.memory.facts(self.resident_id))
         nlu = self._reinterpret(nlu, text)
+        answered = self._follow_up_answer(nlu, text)
+        self._note_requests_seen(nlu)
         self._note_request(nlu, text)
-        decision = route(nlu, st)
+        decision = route(nlu, st) if answered != "decline" else \
+            RouteDecision("follow_up_declined", "answer 'no' to the offer to retry an earlier session's failed request")
         others = self._other_residents(text)
         if others and decision.pattern not in ("confirm_pending", "memory_consent"):
             # Rule R5 in code: a request about another flat or resident is refused before any tool runs.
@@ -228,9 +236,25 @@ class ConversationManager:
         self.log.write("route", stage="understand", component="router.route", pattern=decision.pattern,
                        reason=decision.reason, intents=nlu.names(), confirmation=nlu.confirmation,
                        out_of_scope=nlu.out_of_scope)
-        reply = getattr(self, f"_do_{decision.pattern}")(text, nlu, resumed)
-        st.history.append({"turn": st.turn, "role": "assistant", "text": reply.text})
+        component = "conversation_manager.ConversationManager._follow_up_offer"
+        greeting = decision.pattern == "small_talk" and nlu.parse_ok and nlu.confirmation is None and not resumed \
+            and all(i.name == "greeting" for i in nlu.intents)
+        offer = self._follow_up_offer() if greeting else None
+        if offer:
+            # A greeting at the start of a session with a request to follow up: the offer is the reply (no LLM call).
+            reply = self.responder.template("follow_up", f"Hello! {offer}", component)
+        else:
+            reply = getattr(self, f"_do_{decision.pattern}")(text, nlu, resumed)
+        # Before any offer: this turn's results may show that a request kept as failed has been done after all.
         self._learn_from_results()
+        if not offer and "?" not in reply.text:
+            # Only after a reply that asks nothing, so a "yes" in the next turn can only answer the offer.
+            offer = self._follow_up_offer()
+            if offer:
+                reply = Reply(f"{reply.text} {offer}", reply.source, reply.guard_problems)
+                self.log.write("reply", stage="respond", component=component, kind="follow_up", source=reply.source,
+                               text=reply.text, guard_problems=[], appended=offer)
+        st.history.append({"turn": st.turn, "role": "assistant", "text": reply.text})
         self.stm.after_turn(st)
         self._save("end_of_turn")
         stats = self._turn_stats()
@@ -263,7 +287,7 @@ class ConversationManager:
                 "summary": st.summary or None, "summary_upto": st.summary_upto,
                 "observations": [{"turn": o["turn"], "tool": o["tool"], "status": o["status"]}
                                  for o in st.observations],
-                "tool_calls": st.tool_calls}
+                "tool_calls": st.tool_calls, "follow_up": st.follow_up}
         self.log.write("state_saved", stage="state", component="state.StateStore.save", reason=reason, **fields)
 
     def _persist(self) -> None:
@@ -391,6 +415,209 @@ class ConversationManager:
                     self.log.write("memory_write", stage="state", component="memory.MemoryStore.record_event",
                                    kind="booking", ref=b["booking_id"], status="CANCELLED", text=done["text"],
                                    learned_from=o["tool"])
+            self._found_requests(o)
+
+    # ------------------------------------------------------------------ follow-up of failed requests (Task 6)
+    def _found_requests(self, observation: dict) -> None:
+        """A request kept as failed turns out to be done: a read shows the booking, the cancellation or the complaint
+        (for example a write whose outcome could not be confirmed had gone through). Its episode is closed with the
+        record's ID, so the request is not offered again."""
+        if not self.settings.follow_up_failed_requests:
+            return
+        result = observation.get("result") or {}
+        for e in self.memory.all_episodes(self.resident_id):
+            data = e["data"]
+            if e["kind"] != "failed_request" or e["status"] not in follow_up.OPEN + ("FOLLOWED_UP",) or \
+                    not data.get("tool"):
+                continue
+            tool, args, found = data["tool"], data["args"], None
+            if tool == "book_amenity" and observation["tool"] == "check_availability" and \
+                    (result.get("amenity"), result.get("date")) == (args["amenity"], args["date"]) and \
+                    slot_status(result, args["slot"]) == "YOURS":
+                slots = [result.get("requested") or {}] + list(result.get("slots") or [])
+                found = next((s.get("booking_id") for s in slots if s.get("slot") == args["slot"] and
+                              s.get("booking_id")), "already booked")
+            elif observation["tool"] == READ_BACK.get(tool, ("",))[0]:
+                _, _, key, matches = READ_BACK[tool]
+                record = next((r for r in result.get(key) or [] if matches(r, args)), None)
+                found = record and (record.get("booking_id") or record.get("complaint_id"))
+            if found:
+                self._close_request(e["ref"], "FOUND_DONE", {"found_on": self.clock.today().isoformat(),
+                                                             "result_ref": found},
+                                    "conversation_manager.ConversationManager._found_requests")
+
+    def _close_request(self, ref: str, status: str, data: dict, component: str) -> None:
+        """Record what became of a failed request. Only an open request can be closed, and one that was tried again
+        (FOLLOWED_UP) can still end as done."""
+        episode = self.memory.episode(self.resident_id, ref)
+        if episode is None or episode["kind"] != "failed_request":
+            return
+        allowed = follow_up.OPEN + (("FOLLOWED_UP",) if status in ("DONE_LATER", "FOUND_DONE") else ())
+        if episode["status"] not in allowed:
+            return
+        done = self.memory.record_event(self.resident_id, self.clock.today(), "failed_request", status, data, ref=ref)
+        self.log.write("memory_write", stage="state", component="memory.MemoryStore.record_event",
+                       kind="failed_request", ref=ref, status=status, text=done["text"], updated=True, by=component)
+
+    def _follow_up_offer(self) -> str | None:
+        """Once per session, when nothing is waiting for the resident's answer: the newest request from an earlier
+        session that the back-end stopped and that is still possible, as a question whether to try again. Requests
+        whose day has passed are closed as EXPIRED, those offered MAX_OFFERS times as LAPSED."""
+        st = self.state
+        if not self.settings.follow_up_failed_requests or st.follow_up is not None or st.actions(AWAITING) or \
+                st.consent_request or st.frame:
+            return None
+        component = "conversation_manager.ConversationManager._follow_up_offer"
+        today, now, due = self.clock.today(), self.clock.now(), []
+        # A request that came up again in this session (proposed, declined, failed again) was dealt with here.
+        asked_here = {follow_up.request_ref(a.tool, a.args) for a in st.actions()}
+        for e in self.memory.all_episodes(self.resident_id):
+            data = e["data"]
+            if e["kind"] != "failed_request" or e["status"] not in follow_up.OPEN or not data.get("tool") or \
+                    data.get("session") == self.session_id or e["ref"] in asked_here:
+                continue
+            if not follow_up.still_possible(e, now, self.catalog):
+                self._close_request(e["ref"], "EXPIRED", {"expired_on": today.isoformat()}, component)
+            elif data.get("offers", 0) >= follow_up.MAX_OFFERS:
+                self._close_request(e["ref"], "LAPSED", {}, component)
+            elif not any(self.breaker.is_open(t) for t in follow_up.needed_tools(data["tool"], data["args"],
+                                                                                  self.catalog)):
+                due.append(e)
+        if not due:
+            st.follow_up = {"status": "nothing_due", "turn": st.turn}
+            return None
+        e = due[0]
+        st.follow_up = {"ref": e["ref"], "tool": e["data"]["tool"], "args": e["data"]["args"], "status": "offered",
+                        "turn": st.turn, "outcome": e["data"].get("outcome", "not_done")}
+        self.memory.annotate(self.resident_id, e["ref"], offers=e["data"].get("offers", 0) + 1,
+                             offered_on=today.isoformat())
+        text = follow_up.offer_text(e, short_day)
+        self.log.write("follow_up_offered", stage="plan", component=component, ref=e["ref"], tool=e["data"]["tool"],
+                       args=e["data"]["args"], request_status=e["status"], offers=e["data"].get("offers", 0) + 1,
+                       open_requests=len(due), text=text)
+        return text
+
+    def _follow_up_answer(self, nlu, text: str) -> str | None:
+        """The turn right after an offer: "yes" or "try again" turns into the saved request (it then runs the normal
+        way: checks, a confirmation question, the change); the same request with other details runs as said; "no"
+        closes it; anything else leaves it open for a later session. Returns "decline" only for a "no" that asks for
+        nothing else (the reply is then a fixed sentence)."""
+        offer = self.state.follow_up
+        if not offer or offer.get("status") != "offered" or offer.get("turn") != self.state.turn - 1:
+            return None
+        component = "conversation_manager.ConversationManager._follow_up_answer"
+        verdict, others = follow_up.answer(nlu, text, offer)
+        today = self.clock.today().isoformat()
+        before = nlu.names()
+        if verdict == "accept":
+            nlu.intents = [follow_up.as_intent(offer)] + others
+            nlu.confirmation = None
+            if not others:
+                nlu.issues = []
+            offer["status"] = "accepted"
+            self._close_request(offer["ref"], "FOLLOWED_UP", {"followed_up_on": today}, component)
+        elif verdict == "change":
+            offer["status"] = "changed"
+            self._close_request(offer["ref"], "FOLLOWED_UP", {"followed_up_on": today}, component)
+        elif verdict == "decline":
+            offer["status"] = "declined"
+            self._close_request(offer["ref"], "DECLINED", {"declined_on": today}, component)
+            if others:
+                nlu.intents, nlu.confirmation = others, None
+        else:
+            offer["status"] = "not_answered"
+        self.log.write("follow_up_answer", stage="understand", component=component, ref=offer["ref"],
+                       verdict=verdict, before=before, after=nlu.names())
+        # A "no" that also asks for something else is routed the normal way for the rest of the message.
+        return "decline_and_more" if verdict == "decline" and others else verdict
+
+    def _note_requests_seen(self, nlu) -> None:
+        """A request kept from an earlier session that the resident asks for again in this one (whatever happens to
+        it: done, refused by a rule, stopped again) is dealt with here, so it is not offered back in this session."""
+        if not self.settings.follow_up_failed_requests:
+            return
+        for intent in nlu.intents:
+            request = follow_up.request_of(intent, self.registry, self.catalog)
+            if request is None:
+                continue
+            ref = follow_up.request_ref(*request)
+            known = self.memory.episode(self.resident_id, ref)
+            if known and known["status"] in follow_up.OPEN and known["data"].get("session") != self.session_id:
+                noted = self.memory.annotate(self.resident_id, ref, session=self.session_id)
+                self.log.write("memory_write", stage="understand", component="memory.MemoryStore.annotate",
+                               kind="failed_request", ref=ref, status=known["status"], text=noted["text"],
+                               updated=True, note="asked for again in this session")
+
+    def _note_blocked_requests(self, nlu, result) -> None:
+        """A change request that could not go ahead only because a service it needs was down (a required check or
+        the change tool itself) is kept like a confirmed change that failed, so a later session can follow it up.
+        Not kept: a request a rule refused, one that is waiting for confirmation, one already done in this session
+        (for example a booking the read-back found, asked for again while the booking system's breaker is open), or
+        one with details missing."""
+        if not self.settings.follow_up_failed_requests or \
+                any(b.get("code") not in follow_up.OUTAGE_CODES for b in result.blocked):
+            return
+        down = {o["tool"] for o in result.observations if o.get("status") == "UNAVAILABLE"} | \
+            {t for t in self.registry.names() if self.breaker.is_open(t)}
+        if not down:
+            return
+        proposed = {(p["tool"], json.dumps(p["args"], sort_keys=True)) for p in result.proposals}
+        finished = {(a.tool, json.dumps(a.args, sort_keys=True)) for a in self.state.actions("DONE")}
+        today = self.clock.today()
+        for intent in nlu.intents:
+            request = follow_up.request_of(intent, self.registry, self.catalog)
+            if request is None or (request[0], json.dumps(request[1], sort_keys=True)) in proposed | finished:
+                continue
+            tool, args = request
+            missing = [t for t in follow_up.needed_tools(tool, args, self.catalog) if t in down]
+            if not missing or self._refused_by_rule(tool, args, result.observations):
+                continue
+            ref = follow_up.request_ref(tool, args)
+            known = self.memory.episode(self.resident_id, ref)
+            if known and known["status"] in ("DONE_LATER", "FOUND_DONE"):
+                continue  # it was done: asking for it again while a check is down does not undo that
+            if known and known["data"].get("outcome") == "unconfirmed" and \
+                    known["status"] in ("UNCONFIRMED", "FOLLOWED_UP"):
+                # Whether the first attempt went through is still unknown: keep that (and its date), open for a later
+                # session.
+                written = self.memory.record_event(self.resident_id, today, "failed_request", "UNCONFIRMED",
+                                                   {"session": self.session_id}, ref=ref)
+                self.log.write("memory_write", stage="plan", component="memory.MemoryStore.record_event",
+                               kind="failed_request", ref=ref, status="UNCONFIRMED", text=written["text"],
+                               updated=True, blocked_by=missing)
+                continue
+            # Kept, or brought up to date if an earlier session kept it: it failed again today, in this session.
+            written = self.memory.record_event(
+                self.resident_id, today, "failed_request", "NOT_DONE",
+                {"action": summarize(tool, args, self.catalog, []), "on": today.isoformat(),
+                 "reason": f"{follow_up.SERVICE_NAMES[missing[0]]} was not responding", "tool": tool, "args": args,
+                 "session": self.session_id, "outcome": "not_done", "offers": 0},
+                ref=ref, event_date=args.get("date"))
+            self.log.write("memory_write", stage="plan", component="memory.MemoryStore.record_event",
+                           kind="failed_request", ref=ref, status="NOT_DONE", text=written["text"],
+                           updated=written["updated"], blocked_by=missing)
+
+    def _refused_by_rule(self, tool: str, args: dict, observations: list[dict]) -> bool:
+        """For a booking: do this turn's successful checks already show that a rule or a taken slot stops it?"""
+        if tool != "book_amenity":
+            return False
+        for o in [o for o in observations if o.get("status") == "OK"]:
+            res = o.get("result") or {}
+            if o["tool"] == "check_availability" and (res.get("amenity"), res.get("date")) == \
+                    (args["amenity"], args["date"]):
+                if slot_status(res, args["slot"]) not in (None, "FREE") or \
+                        not res.get("booking_window", {}).get("ok", True) or \
+                        res.get("monthly_used", 0) >= res.get("monthly_cap", 99):
+                    return True
+            if o["tool"] == "check_dues" and self.catalog[args["amenity"]]["paid"] and \
+                    res.get("paid_bookings_blocked"):
+                return True
+        return False
+
+    def _do_follow_up_declined(self, text, nlu, resumed):
+        return self.responder.template("follow_up", self._with_resumed(
+            "Okay, I won't try it again. Is there anything else I can help with?", resumed),
+            "conversation_manager.ConversationManager._do_follow_up_declined")
 
     def _when(self, amenity: str, slot: str) -> str:
         start, end = self.catalog[amenity]["slots"].get(slot, ("", ""))
@@ -451,6 +678,7 @@ class ConversationManager:
         return {"action": a.summary, "status": a.status,
                 **({"result": result.get("result")} if "result" in result else {}),
                 **({"error": result.get("error"), "message": result.get("message")} if "error" in result else {}),
+                **({"saved": result["saved"]} if result.get("saved") else {}),
                 **({"note": result.get("reason")} if "reason" in result else {})}
 
     def _remember_action(self, a: PendingAction, outcome) -> None:
@@ -477,14 +705,44 @@ class ConversationManager:
                                              "location": data.get("location"), "raised_on": today.isoformat(),
                                              "visit_by": data.get("visit_by")}, ref=data["complaint_id"])
         elif outcome.status == "UNAVAILABLE":
+            # One episode per request, with its tool and arguments, so a later session can offer to run it again
+            # (Task 6). "unconfirmed": the change call and the read-back both failed, so it may have been saved.
             system = SYSTEM_NAMES.get(a.tool, ("system", ""))[0]
-            done = self.memory.record_event(self.resident_id, today, "failed_request", "NOT_DONE",
+            unknown = outcome.saved == "UNKNOWN"
+            done = self.memory.record_event(self.resident_id, today, "failed_request",
+                                            "UNCONFIRMED" if unknown else "NOT_DONE",
                                             {"action": a.summary, "on": today.isoformat(),
-                                             "reason": f"the {system} was not responding", **said})
+                                             "reason": f"the {system} was not responding", **said, "tool": a.tool,
+                                             "args": a.args, "session": self.session_id,
+                                             "outcome": "unconfirmed" if unknown else "not_done", "offers": 0},
+                                            ref=follow_up.request_ref(a.tool, a.args),
+                                            event_date=self._request_day(a))
         else:
             return
         self.log.write("memory_write", stage="act", component="memory.MemoryStore.record_event", kind=done["kind"],
                        ref=done["ref"], status=done["status"], text=done["text"], updated=done["updated"])
+        if outcome.ok and self.settings.follow_up_failed_requests:
+            # The same request had failed earlier (an earlier session, or a follow-up offered in this one): it is done.
+            self._close_request(follow_up.request_ref(a.tool, a.args), "DONE_LATER",
+                                {"done_on": today.isoformat(),
+                                 "result_ref": data.get("booking_id") or data.get("complaint_id")},
+                                "conversation_manager.ConversationManager._remember_action")
+
+    def _request_day(self, a: PendingAction) -> str | None:
+        """The day a failed request is for: a booking's date, or the date of the booking a cancellation names (from
+        the booking list read in this session)."""
+        if a.tool == "book_amenity":
+            return a.args.get("date")
+        if a.tool == "cancel_booking":
+            for o in reversed(self.state.observations):
+                for b in (o.get("result") or {}).get("bookings") or []:
+                    if o["tool"] == "list_my_bookings" and b.get("booking_id") == a.args.get("booking_id"):
+                        return b.get("date")
+        return None
+
+    @staticmethod
+    def _system_for(action: str) -> str:
+        return "complaint system" if action.startswith("raise") else "booking system"
 
     def _results_text(self, results: list[dict]) -> str:
         lines = []
@@ -493,9 +751,16 @@ class ConversationManager:
             if r["status"] == "DONE":
                 ref = data.get("booking_id") or data.get("complaint_id")
                 visit = f" A visit is due by {data['visit_by']}." if data.get("visit_by") else ""
-                lines.append(f"{_past(r['action'])} - reference {ref}.{visit}")
+                late = (f" The {self._system_for(r['action'])} did not confirm it at first, but your records show it "
+                        f"went through.") if data.get("acknowledged") is False else ""
+                lines.append(f"{_past(r['action'])} - reference {ref}.{visit}{late}")
             elif r["status"] == "FAILED":
                 lines.append(f"I could not {r['action']}: {r.get('message') or 'the request was refused'}.")
+            elif r["status"] == "UNAVAILABLE" and r.get("saved") == "UNKNOWN":
+                lines.append(f"I tried to {r['action']}, but the {self._system_for(r['action'])} stopped responding "
+                             f"and I couldn't check your records either, so I can't tell whether it went through. I "
+                             f"won't try it again in this session, so it can't be done twice. Please ask me again "
+                             f"later or contact the society office (Mon-Sat 10:00-18:00).")
             elif r["status"] == "UNAVAILABLE":
                 lines.append(f"I could not {r['action']} because the system is not responding, so nothing was "
                              f"changed for it. Please try again later or contact the society office.")
@@ -546,6 +811,10 @@ class ConversationManager:
         self.log.write("plan", stage="plan", component=component, note="deterministic plan: run the confirmed changes",
                        plan=[{"tool": a.tool, "args": a.args} for a in awaiting])
         results = resumed + self._execute(awaiting, caller="_do_confirm_pending")
+        if any(r.get("saved") == "UNKNOWN" for r in results):
+            # Nobody knows whether a change was saved (no reply, and its read-back failed too): a fixed sentence says
+            # exactly that, instead of a reply the model might turn into "nothing was booked" or "booked".
+            return self.responder.template("action_result", self._results_text(results), component)
         failed = [a for a in self.state.actions("FAILED") if a.action_id in {x.action_id for x in awaiting}]
         if failed and self.agent.adapts:
             # A rule said no at the last moment (for example the slot was taken after the check): re-plan from the
@@ -815,7 +1084,11 @@ class ConversationManager:
                                 memory_text=memory_text, flat_id=self.flat_id, history=self.stm.history_text(self.state),
                                 notes=self.stm.notes_text(self.state), notes_title=self.stm.notes_title,
                                 **({"seed": seed} if seed else {}))
+        if result.kind == "needs_confirmation" and not result.proposals:
+            # Never ask the resident to confirm nothing ("Shall I do the following: ?", Task 5 Known limits).
+            result.kind, result.stop_reason = "answer", "no change left to confirm"
         self.state.frame = None
+        self._note_blocked_requests(nlu, result)
         self.log.write("agent_result", stage="plan", component=f"{type(self.agent).__module__.split('.')[-1]}."
                                                                f"{type(self.agent).__name__}.run",
                        kind=result.kind, stop_reason=result.stop_reason, steps=len(result.steps),
@@ -888,9 +1161,12 @@ class ConversationManager:
             system, outcome = SYSTEM_NAMES.get(action.tool, ("system", "changed"))
             self.log.write("plan", stage="plan", component=component, tool=action.tool,
                            note="retry not attempted: circuit breaker open for this session")
+            unknown = (action.result or {}).get("saved") == "UNKNOWN"
             message = (f"I won't try again in this session: the {system} failed 3 times in a row, so I've stopped "
-                       f"calling it. Nothing was {outcome}. Please try again later or contact the society office "
-                       f"(Mon-Sat 10:00-18:00).")
+                       f"calling it. " +
+                       ("I couldn't confirm whether it went through, and trying again could do it twice. " if unknown
+                        else f"Nothing was {outcome}. ") +
+                       "Please try again later or contact the society office (Mon-Sat 10:00-18:00).")
             return self.responder.template("small_talk", self._with_resumed(message, resumed), component)
         if nlu.confirmation == "yes" and not self.state.actions(AWAITING):
             done = self.state.actions("DONE")

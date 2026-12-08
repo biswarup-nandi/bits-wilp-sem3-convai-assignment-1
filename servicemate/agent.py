@@ -66,8 +66,15 @@ def findings(results: list[dict]) -> list[str]:
         elif r["status"] == "ERROR":
             out.append(f"{r['tool']} refused: {r.get('message')}")
         elif r["status"] == "UNAVAILABLE":
-            out.append(f"{r['tool']} is not responding (it failed 3 times), so that information or action is not "
-                       f"available right now.")
+            if "will not be called again" in r.get("message", ""):
+                out.append(f"{r['tool']} is not responding (it failed 3 times), so that information or action is not "
+                           f"available right now.")
+            else:
+                out.append(f"{r['tool']} did not respond, so that information or action is not available right now.")
+            if r.get("saved") == "NO":
+                out.append(f"{r['tool']}: a check of the resident's records shows nothing was changed.")
+            elif r.get("saved") == "UNKNOWN":
+                out.append(f"{r['tool']}: it is not known whether the change was saved; the records could not be read.")
     return list(dict.fromkeys(out))
 
 
@@ -500,6 +507,13 @@ class ReActAgent:
                     continue
             if "propose" in data:
                 proposals = data["propose"] if isinstance(data["propose"], list) else [data["propose"]]
+                if not proposals:
+                    # An empty proposal is the planner deciding that nothing should change (Qwen3-1.7B in Task 5,
+                    # FT-05 and FT-07): answer from what was found instead of asking to confirm nothing.
+                    step["final"] = "answer"
+                    step["note"] = "empty proposal: nothing to change"
+                    steps.append(step)
+                    return result("answer", "empty proposal: nothing to change")
                 unavailable = {t for t in self.registry.names() if self.executor.breaker.is_open(t)}
                 accepted, problems, dropped = check_proposals(self.registry, proposals, earlier + turn_results,
                                                               nlu.intents, unavailable)

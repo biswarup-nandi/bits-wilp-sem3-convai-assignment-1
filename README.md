@@ -24,9 +24,11 @@ ServiceMate is a chat assistant for the helpdesk of a housing society. Everythin
 | `scripts/task5_suite.py` | Task 5: runs the 46 core cases (or some of them) in one process, resuming a stopped run |
 | `scripts/task5_report.py` | Task 5: judges the model and optimisation runs and builds every Task 5 table, including the monthly cost |
 | `scripts/task5_dtype_benchmark.py` | Task 5: the same logged calls in bfloat16 and float32 on this machine |
-| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, `task3_scenarios.json` (three extra Task 3 cases) and `task4_retrieval_queries.json` (the Task 4(c) retrieval test set) |
+| `scripts/task6_tool_layer.py` | Task 6, experiment E6.1: the reliability layer and the tools without the LLM, 10,000 tasks per policy and seed |
+| `scripts/task6_report.py` | Task 6: judges the FT, edge-case, follow-up and E6.2 runs and builds every Task 6 table |
+| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, `task3_scenarios.json` (three extra Task 3 cases), `task4_retrieval_queries.json` (the Task 4(c) retrieval test set) and `task6_scenarios.json` (the Task 6 edge cases and follow-up scenarios) |
 | `test-data/` | Test plan, seed database, business rules, FAQ, fault profiles, test cases and their validator |
-| `docs/` | Report sections and figures, `task3_must_include.json` and `task5_must_include.json` (the Task 3 and Task 5 hand checks the reports read), and `task5_prices.json` (the list prices Task 5's cost estimate uses) |
+| `docs/` | Report sections and figures, `task3_must_include.json`, `task5_must_include.json` and `task6_must_include.json` (the hand checks the reports read), and `task5_prices.json` (the list prices Task 5's cost estimate uses) |
 | `logs/` | JSONL logs of the reported runs (unedited) |
 | `runtime/` | Society database, memory and conversation state. Created on first run and not committed. |
 
@@ -159,5 +161,31 @@ python scripts/task5_report.py --out docs/task5_evidence.md
 ```
 
 The exact commands of the reported runs are in the Reproduce section of the [Task 5 write-up](docs/task5_models_cost.md#reproduce).
+
+## Task 6 experiments
+
+The [Task 6 write-up](docs/task6_challenge_improvement.md) explains the special challenge (an unreliable back-end: retries, circuit breaker, idempotency keys and, new in Task 6, the read-back of a change that got no reply, in [`servicemate/reliability.py`](servicemate/reliability.py)) and the own improvement (the follow-up of a failed request in the resident's next session, [`servicemate/follow_up.py`](servicemate/follow_up.py)). Every table comes from [`docs/task6_evidence.md`](docs/task6_evidence.md), which `scripts/task6_report.py` builds from these logs (all on the Task 5 machine, in float32, with the prefix cache):
+
+| Log | What produced it |
+|---|---|
+| `logs/task6_e61_tool_layer.jsonl` | E6.1: `task6_tool_layer.py`, the reliability layer and the tools without the LLM, 3 seeds x 10,000 tasks per policy (`logs/task6_e61_repeat.jsonl`: the same once more, to show it repeats exactly) |
+| `logs/task6_ft_runs.jsonl` | FT-01 to FT-10 (scripted faults) with the final code |
+| `logs/task6_scenario_runs.jsonl` | The edge cases X6-01 to X6-03 and the follow-up chains: FT-03 then IMP-01 (with and without the follow-up, from the same saved state) and X6-06, X6-03 then X6-04, FT-06 then X6-05 (each later session a new process) |
+| `logs/task6_e62_runs.jsonl` | E6.2: MS-01 to MS-06 under 20% random faults (P1), seeds 121 to 123, with retries and without (`SM_TOOL_RETRIES=0`) |
+
+The `must_include` facts of the FT and scenario runs were judged by hand; the judgments are in [`docs/task6_must_include.json`](docs/task6_must_include.json), and the report checks each one against the logged runs.
+
+```bash
+python scripts/task6_tool_layer.py --log logs/dev_e61.jsonl            # E6.1, about a minute, no model needed
+python scripts/run_case.py X6-01 X6-02 --cases-file tests/task6_scenarios.json --log logs/dev_runs.jsonl
+# a follow-up: the first session, then the next one as a new process in the same runtime
+SM_RUNTIME_DIR=runtime/followup python scripts/run_case.py FT-03 --log logs/dev_runs.jsonl
+SM_RUNTIME_DIR=runtime/followup python scripts/run_case.py IMP-01 --continue --log logs/dev_runs.jsonl
+# E6.2, one seed and arm
+SM_FAULT_SEED=122 SM_TOOL_RETRIES=0 python scripts/run_case.py MS-01 MS-02 --profile P1_random --log logs/dev_runs.jsonl
+python scripts/task6_report.py --out docs/task6_evidence.md
+```
+
+The exact commands of the reported runs are in the Reproduce section of the [Task 6 write-up](docs/task6_challenge_improvement.md#reproduce).
 
 Residents R001 to R006 and their test roles are listed in the [test plan](test-data/docs/test_plan.md).

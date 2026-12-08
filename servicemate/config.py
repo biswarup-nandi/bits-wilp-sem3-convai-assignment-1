@@ -73,6 +73,15 @@ class Settings:
 
     fault_profile: str = "P0_clean"
     fault_seed: int = 121
+    # Task 6 switches for the unreliable back-end (V14), each on in the final system:
+    #   tool_retries: up to 3 attempts per call with backoff (off: 1 attempt, for the E6.2 comparison);
+    #   read_back_failed_writes: after a change call fails without a reply, read the resident's records with a read
+    #     tool to find out whether the write was saved (a lost acknowledgement) before telling the resident;
+    #   follow_up_failed_requests: offer, in the resident's next session, to retry a request the back-end outage
+    #     stopped (the own improvement).
+    tool_retries: bool = True
+    read_back_failed_writes: bool = True
+    follow_up_failed_requests: bool = True
 
     log_prompts: bool = True
     data_dir: Path = ROOT / "test-data" / "data"

@@ -24,6 +24,7 @@ PATTERNS = {
     "single_tool": "no agent: one or two independent read tools, then one reply",
     "react_agent": "agent: ReAct loop (think, act, observe, repeat)",
     "small_talk": "no agent: reply from the conversation only",
+    "follow_up_declined": "no agent: the resident said no to retrying an earlier session's failed request (Task 6)",
 }
 
 

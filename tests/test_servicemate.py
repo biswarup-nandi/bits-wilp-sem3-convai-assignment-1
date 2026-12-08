@@ -9,6 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from servicemate import follow_up  # noqa: E402
 from servicemate.agent import check_proposals, incomplete, precheck  # noqa: E402
 from servicemate.case_eval import CaseRun, TurnLog, _memory_checks, _refused, match_db  # noqa: E402
 from servicemate.claims import success_claims, unverified_claims  # noqa: E402
@@ -68,13 +69,14 @@ def backend(tmp_path):
     profiles = json.loads((settings.tests_dir / "fault_profiles.json").read_text(encoding="utf-8"))
     create_database(tmp_path / "society.db", settings.data_dir / "seed_db.json", rules)
 
-    def make(resident="R005", flat="A-304", now="2026-12-01T10:00", scripted=None):
+    def make(resident="R005", flat="A-304", now="2026-12-01T10:00", scripted=None, read_back=False, max_attempts=None):
         conn = connect(tmp_path / "society.db")
         ctx = ToolContext(conn, resident, flat, FrozenClock(datetime.fromisoformat(now)), rules, [])
         log = NullLog()
         injector = FaultInjector(profiles, "P0_clean", 121, "test", scripted)
-        executor = ToolExecutor(ToolRegistry(rules), ctx, injector, CircuitBreaker(3), log, profiles["retry_policy"],
-                                {}, sleep=lambda s: None)
+        policy = {**profiles["retry_policy"], **({"max_attempts_per_call": max_attempts} if max_attempts else {})}
+        executor = ToolExecutor(ToolRegistry(rules), ctx, injector, CircuitBreaker(3), log, policy, {},
+                                sleep=lambda s: None, read_back=read_back)
         return executor, conn, log
 
     return make
@@ -125,8 +127,9 @@ def test_llm_cannot_choose_the_resident(backend):
         executor.registry.validate_args("check_dues", {"flat_id": "B-202"})
 
 
-def _manager(tmp_path, llm, start="2026-12-01T10:00", resident="R005", fault_plan=None, case_id="MS-01", agent="react"):
-    settings = Settings(runtime_dir=tmp_path / "runtime", log_path=tmp_path / "log.jsonl", agent=agent)
+def _manager(tmp_path, llm, start="2026-12-01T10:00", resident="R005", fault_plan=None, case_id="MS-01", agent="react",
+             **overrides):
+    settings = Settings(runtime_dir=tmp_path / "runtime", log_path=tmp_path / "log.jsonl", agent=agent, **overrides)
     log = make_log(settings, run_id="test")
     return ConversationManager(settings, resident, datetime.fromisoformat(start), case_id=case_id,
                                fault_plan=fault_plan, llm=llm, log=log, sleep=lambda s: None)
@@ -1076,3 +1079,328 @@ def test_prefix_cache_drops_the_least_recently_used_slot():
     _generate(cache, "c", [7, 8, 9], [9])
     assert _generate(cache, "a", [1, 2, 3], [9]) == 2
     assert _generate(cache, "b", [4, 5, 6], [9]) == 0
+
+
+# ------------------------------------------------------------------ Task 6: unreliable back-end and follow-up
+TWELFTH = {"amenity": "CLUBHOUSE", "date": "2026-12-12", "slot": "EVENING"}
+GREETING = {"intents": [{"name": "greeting", "slots": {}}], "confirmation": None, "out_of_scope": False}
+YES = {"intents": [], "confirmation": "yes", "out_of_scope": False}
+
+
+@pytest.mark.parametrize("book, bookings_list, read_back, status, saved, rows", [
+    # lost acknowledgement, then two failures: the booking exists, and the read-back finds it
+    (["LOST_ACK", "SERVER_ERROR", "TIMEOUT"], None, True, "OK", "YES", 1),
+    # without the read-back (Task 5) the same call is reported unavailable although the booking exists
+    (["LOST_ACK", "SERVER_ERROR", "TIMEOUT"], None, False, "UNAVAILABLE", None, 1),
+    # nothing was written: the read-back confirms it
+    (["SERVER_ERROR", "TIMEOUT", "SERVER_ERROR"], None, True, "UNAVAILABLE", "NO", 0),
+    # the booking list is down too: nobody can tell
+    (["LOST_ACK", "SERVER_ERROR", "TIMEOUT"], ["SERVER_ERROR", "TIMEOUT", "SERVER_ERROR"], True, "UNAVAILABLE",
+     "UNKNOWN", 1),
+])
+def test_an_unacknowledged_write_is_read_back_before_it_is_reported(backend, book, bookings_list, read_back, status,
+                                                                    saved, rows):
+    plan = [{"tool": "book_amenity", "logical_call": 1, "attempts": book}]
+    if bookings_list:
+        plan.append({"tool": "list_my_bookings", "logical_call": 1, "attempts": bookings_list})
+    executor, conn, log = backend(scripted=plan, read_back=read_back)
+    outcome = executor.call("book_amenity", TWELFTH, idempotency_key="k6")
+    assert (outcome.status, outcome.saved, outcome.attempts, outcome.breaker_open) == (status, saved, 3, True)
+    assert conn.execute("SELECT COUNT(*) FROM bookings WHERE date = '2026-12-12' AND amenity = 'CLUBHOUSE'"
+                        ).fetchone()[0] == rows
+    verdicts = [e["verdict"] for e in log.events if e["event"] == "read_back"]
+    assert verdicts == ({"YES": ["SAVED"], "NO": ["NOT_SAVED"], "UNKNOWN": ["UNKNOWN"]}[saved] if read_back else [])
+    if saved == "YES":
+        assert outcome.data["booking_id"] == "BK-0008" and outcome.data["acknowledged"] is False
+    elif saved:
+        message = outcome.observation()["message"]
+        assert ("shows that the change was not saved" if saved == "NO" else "not known whether") in message
+
+
+def test_with_retries_off_one_failure_makes_a_call_unavailable_and_the_breaker_waits_for_three(backend):
+    executor, _, _ = backend(scripted=[{"tool": "check_dues", "logical_call": n, "attempts": ["TIMEOUT"]}
+                                       for n in (1, 2, 3)], max_attempts=1)
+    first = executor.call("check_dues", {})
+    assert (first.status, first.attempts, first.breaker_open) == ("UNAVAILABLE", 1, False)
+    assert first.observation()["message"].endswith("it may answer if asked again")
+    executor.call("check_dues", {})
+    third = executor.call("check_dues", {})
+    assert third.breaker_open and third.observation()["message"].endswith("will not be called again this session")
+    assert executor.call("check_dues", {}).error_code == "CIRCUIT_OPEN"
+
+
+def test_an_empty_proposal_is_answered_not_put_to_the_resident(tmp_path):
+    llm = ScriptedLLM([{"intents": [{"name": "complaint_status", "slots": {"ticket_id": "C-0099"}}],
+                        "confirmation": None, "out_of_scope": False},
+                       {"thought": "Unknown ticket; nothing to change.", "propose": []},
+                       "There is no complaint C-0099 under your flat."])
+    manager = _manager(tmp_path, llm, resident="R006", case_id="FT-07")
+    reply = manager.handle_turn("What's the status of complaint C-0099?")
+    assert "Shall I" not in reply.reply and not manager.state.actions()
+    result = next(e for e in _events(tmp_path) if e["event"] == "agent_result")
+    assert (result["kind"], result["stop_reason"]) == ("answer", "empty proposal: nothing to change")
+    manager.close()
+
+
+def _failed_booking_session(tmp_path, attempts=("SERVER_ERROR", "TIMEOUT", "SERVER_ERROR"), extra=(), **overrides):
+    """FT-03's first two turns on 1 Dec: the resident confirms the clubhouse booking and the booking system fails."""
+    plan = {"scripted": [{"tool": "book_amenity", "logical_call": 1, "attempts": list(attempts)}, *extra]}
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": TWELFTH}], "confirmation": None,
+                        "out_of_scope": False},
+                       {"thought": "dues", "action": {"tool": "check_dues", "args": {}}},
+                       {"thought": "slot", "action": {"tool": "check_availability", "args": TWELFTH}},
+                       {"thought": "free", "propose": [{"tool": "book_amenity", "args": TWELFTH}]},
+                       "The evening slot is free.", YES,
+                       "I couldn't book it: the booking system is not responding, so nothing was booked."])
+    manager = _manager(tmp_path, llm, fault_plan=plan, case_id="FT-03", **overrides)
+    manager.handle_turn("Book the clubhouse on the 12th evening.")
+    reply = manager.handle_turn("Yes.")
+    manager.close()
+    return llm, reply
+
+
+def _request(manager) -> dict:
+    return next(e for e in manager.memory.all_episodes("R005") if e["kind"] == "failed_request")
+
+
+def test_a_failed_request_is_offered_in_the_next_session_and_runs_the_normal_way(tmp_path):
+    _offer_accept_and_book(tmp_path)
+
+
+def _offer_accept_and_book(tmp_path):
+    """IMP-01 with a scripted model: FT-03 on 1 Dec, then on 3 Dec the offer, "try again", the checks, "yes"."""
+    llm, _ = _failed_booking_session(tmp_path)
+    llm.outputs = [json.dumps(o) if isinstance(o, dict) else o for o in [
+        GREETING, YES, {"thought": "slot", "action": {"tool": "check_availability", "args": TWELFTH}},
+        {"thought": "free", "propose": [{"tool": "book_amenity", "args": TWELFTH}]},
+        "It is still free and your dues are clear.", YES, "Done: booking BK-0008 is confirmed."]]
+    later = _manager(tmp_path, llm, start="2026-12-03T10:00", case_id="IMP-01")
+    hello = later.handle_turn("Hi.")
+    assert hello.reply.startswith("Hello! Last time, on 1 Dec, I couldn't book the clubhouse hall on Sat 12 Dec 2026")
+    assert hello.reply.endswith("Would you like me to try again now?")
+    again = later.handle_turn("Yes, please try again.")
+    assert again.pattern == "react_agent" and "Shall I book the clubhouse hall on Sat 12 Dec 2026" in again.reply
+    assert _request(later)["status"] == "FOLLOWED_UP"
+    assert "BK-0008" in later.handle_turn("Yes.").reply
+    episode = _request(later)
+    assert episode["status"] == "DONE_LATER" and episode["text"].endswith("done on 3 Dec (BK-0008)")
+    first_turn = [e for e in _events(tmp_path) if e.get("session_date") == "2026-12-03T10:00" and e.get("turn") == 1]
+    assert [e["stage"] for e in first_turn if e["event"] == "llm_call"] == ["understand"]
+    later.close()
+
+
+def test_a_declined_follow_up_is_closed_and_not_offered_again(tmp_path):
+    llm, _ = _failed_booking_session(tmp_path)
+    llm.outputs = [json.dumps(GREETING), json.dumps({"intents": [], "confirmation": "no", "out_of_scope": False})]
+    later = _manager(tmp_path, llm, start="2026-12-03T10:00", case_id="IMP-01")
+    later.handle_turn("Hi.")
+    reply = later.handle_turn("No, leave it.")
+    assert reply.pattern == "follow_up_declined" and "won't try it again" in reply.reply
+    assert _request(later)["status"] == "DECLINED"
+    assert not [e for e in _events(tmp_path) if e["event"] == "tool_attempt" and e["session_date"] > "2026-12-02"]
+    later.close()
+    llm.outputs = [json.dumps(GREETING), "Hello! How can I help?"]
+    third = _manager(tmp_path, llm, start="2026-12-05T10:00", case_id="IMP-01")
+    assert third.handle_turn("Hi.").reply == "Hello! How can I help?"
+    third.close()
+
+
+@pytest.mark.parametrize("start, follow_up_on, offered, status", [("2026-12-13T10:00", True, False, "EXPIRED"),
+                                                                  ("2026-12-03T10:00", False, False, "NOT_DONE")])
+def test_no_offer_when_the_day_has_passed_or_the_improvement_is_off(tmp_path, start, follow_up_on, offered, status):
+    llm, _ = _failed_booking_session(tmp_path)
+    llm.outputs = [json.dumps(GREETING), "Hello! How can I help?"]
+    later = _manager(tmp_path, llm, start=start, case_id="IMP-01", follow_up_failed_requests=follow_up_on)
+    assert ("Last time" in later.handle_turn("Hi.").reply) is offered
+    assert _request(later)["status"] == status
+    later.close()
+
+
+@pytest.mark.parametrize("text, intents, confirmation, issues, verdict, others", [
+    # the smoke run: the understand step added an exception request and its checks set the "yes" aside
+    ("Yes, please try again.", [Intent("book_amenity", dict(TWELFTH)), Intent("policy_exception", {"request": "x"})],
+     None, [{"code": "STRAY_CONFIRMATION", "value": "yes"}], "accept", []),
+    ("Yes.", [], "yes", [], "accept", []),
+    ("Yes, but the 13th instead.", [Intent("book_amenity", {**TWELFTH, "date": "2026-12-13"})], None,
+     [{"code": "STRAY_CONFIRMATION", "value": "yes"}], "change", []),
+    ("No, leave it.", [], "no", [], "decline", []),
+    ("No. What are my dues?", [Intent("check_dues", {})], None, [{"code": "STRAY_CONFIRMATION", "value": "no"}],
+     "decline", ["check_dues"]),
+    ("What are my dues?", [Intent("check_dues", {})], None, [], "other", ["check_dues"]),
+    # another booking in the same message is another request, not a change of the offered one
+    ("Yes please, and also book the badminton court tomorrow at 7.",
+     [Intent("book_amenity", {"amenity": "BADMINTON", "date": "2026-12-04", "slot": "07:00"})], None,
+     [{"code": "STRAY_CONFIRMATION", "value": "yes"}], "accept", ["book_amenity"]),
+])
+def test_how_an_answer_to_the_follow_up_offer_is_read(text, intents, confirmation, issues, verdict, others):
+    offer = {"tool": "book_amenity", "args": dict(TWELFTH)}
+    got, rest = follow_up.answer(NLUResult(intents, confirmation, False, issues), text, offer)
+    assert (got, [i.name for i in rest]) == (verdict, others)
+
+
+@pytest.mark.parametrize("offer, text, intent, verdict", [
+    # an addition of the same kind runs with the accepted request
+    ({"tool": "book_amenity", "args": {"amenity": "GUEST_ROOM", "date": "2026-12-12", "slot": "NIGHT"}},
+     "Yes please, and add the next night too.", Intent("book_amenity", {"amenity": "GUEST_ROOM", "date": "2026-12-13",
+                                                                        "slot": "NIGHT"}), "accept"),
+    # another request of the same kind in its place declines the offered one
+    ({"tool": "cancel_booking", "args": {"booking_id": "BK-0012"}}, "Yes, but cancel BK-0013 instead.",
+     Intent("cancel_booking", {"booking_ref": "BK-0013"}), "decline"),
+    ({"tool": "book_amenity", "args": dict(TWELFTH)}, "Yes, but book the badminton court at 6 pm instead.",
+     Intent("book_amenity", {"amenity": "BADMINTON", "date": "2026-12-03", "slot": "18:00"}), "decline"),
+])
+def test_also_and_instead_decide_whether_a_second_request_adds_to_or_replaces_the_offer(offer, text, intent, verdict):
+    nlu = NLUResult([intent], None, False, [{"code": "STRAY_CONFIRMATION", "value": "yes"}])
+    got, rest = follow_up.answer(nlu, text, offer)
+    assert (got, rest) == (verdict, [intent])
+
+
+def test_a_request_stopped_by_a_check_that_is_down_is_kept_for_a_follow_up(tmp_path):
+    morning = {"amenity": "CLUBHOUSE", "date": "2026-12-13", "slot": "MORNING"}
+    plan = {"scripted": [{"tool": "check_availability", "logical_call": 1,
+                          "attempts": ["TIMEOUT", "TIMEOUT", "SERVER_ERROR"]}]}
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": morning}], "confirmation": None,
+                        "out_of_scope": False},
+                       {"thought": "slot", "action": {"tool": "check_availability", "args": morning}},
+                       {"thought": "The check is down.", "final": "refuse"},
+                       "I can't check or book the clubhouse right now: the system isn't responding."])
+    manager = _manager(tmp_path, llm, fault_plan=plan, case_id="FT-06")
+    manager.handle_turn("Book the clubhouse on the 13th morning.")
+    episode = _request(manager)
+    assert episode["status"] == "NOT_DONE" and episode["data"]["args"] == morning
+    assert "the availability check was not responding" in episode["text"]
+    manager.close()
+
+
+def test_a_booking_the_read_back_found_is_not_kept_as_failed_when_asked_for_again(tmp_path):
+    """X6-01 in the smoke run: after the read-back found the booking, "try once more" reached the agent while the
+    booking system's breaker was open; the request was done, so it must not be kept for a follow-up."""
+    _failed_booking_session(tmp_path, attempts=("LOST_ACK", "SERVER_ERROR", "TIMEOUT"))
+    manager = _manager(tmp_path, ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": TWELFTH}],
+                                               "confirmation": None, "out_of_scope": False},
+                                              {"thought": "It is already booked.", "final": "answer"},
+                                              "It is already booked: BK-0008."]), case_id="FT-03")
+    assert manager.restored and manager.breaker.is_open("book_amenity")
+    manager.handle_turn("Please try once more to be sure.")
+    assert [e["kind"] for e in manager.memory.all_episodes("R005")] == ["booking"]
+    manager.close()
+
+
+def test_an_unconfirmed_write_is_reported_as_unknown_and_found_in_the_next_session(tmp_path):
+    down = {"tool": "list_my_bookings", "logical_call": 1, "attempts": ["SERVER_ERROR"] * 3}
+    llm, reply = _failed_booking_session(tmp_path, attempts=("LOST_ACK", "TIMEOUT", "SERVER_ERROR"), extra=(down,))
+    assert "can't tell whether it went through" in reply.reply and "nothing was" not in reply.reply.lower()
+    llm.outputs = [json.dumps(o) if isinstance(o, dict) else o for o in [
+        GREETING, YES, {"thought": "slot", "action": {"tool": "check_availability", "args": TWELFTH}},
+        {"thought": "It is already theirs.", "final": "answer"}, "You already have it: BK-0008."]]
+    later = _manager(tmp_path, llm, start="2026-12-03T10:00", case_id="X6-04")
+    assert "couldn't confirm whether it went through" in later.handle_turn("Hello.").reply
+    assert "BK-0008" in later.handle_turn("Yes please.").reply
+    assert later.conn.execute("SELECT COUNT(*) FROM bookings WHERE resident_id = 'R005'").fetchone()[0] == 1
+    episode = _request(later)
+    assert episode["status"] == "FOUND_DONE" and episode["data"]["result_ref"] == "BK-0008"
+    later.close()
+
+
+# Regression tests for the code review of the Task 6 changes
+def test_two_requests_stopped_by_a_down_check_are_both_kept_and_a_conditional_one_is_not(tmp_path):
+    morning = {"amenity": "CLUBHOUSE", "date": "2026-12-13", "slot": "MORNING"}
+    badminton = {"amenity": "BADMINTON", "date": "2026-12-02", "slot": "07:00"}
+    plan = {"scripted": [{"tool": "check_availability", "logical_call": 1, "attempts": ["TIMEOUT"] * 3}]}
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": badminton},
+                                    {"name": "book_amenity", "slots": morning},
+                                    {"name": "book_amenity", "slots": {**morning, "date": "2026-12-14"},
+                                     "depends_on": 1, "condition": "only_if_first_unavailable"}],
+                        "confirmation": None, "out_of_scope": False},
+                       {"thought": "slot", "action": {"tool": "check_availability", "args": badminton}},
+                       {"thought": "The check is down.", "final": "answer"},
+                       "I can't check availability right now, so I couldn't book either of them."])
+    manager = _manager(tmp_path, llm, fault_plan=plan, case_id="X6-review")
+    manager.handle_turn("Book the badminton court tomorrow at 7 am and the clubhouse on the 13th morning, or the "
+                        "14th if the 13th is taken.")
+    kept = sorted(e["data"]["args"]["date"] for e in manager.memory.all_episodes("R005"))
+    assert kept == ["2026-12-02", "2026-12-13"]
+    manager.close()
+
+
+def test_a_no_to_the_offer_with_another_question_still_answers_the_question(tmp_path):
+    llm, _ = _failed_booking_session(tmp_path)
+    llm.outputs = [json.dumps(GREETING), json.dumps({"intents": [{"name": "check_dues", "slots": {}}],
+                                                     "confirmation": "no", "out_of_scope": False}),
+                   "Your dues are clear."]
+    later = _manager(tmp_path, llm, start="2026-12-03T10:00", case_id="IMP-01")
+    later.handle_turn("Hi.")
+    reply = later.handle_turn("No thanks. What are my dues?")
+    assert reply.pattern == "single_tool" and reply.reply == "Your dues are clear."
+    assert _request(later)["status"] == "DECLINED"
+    later.close()
+
+
+def test_no_offer_when_this_turn_shows_the_request_done_or_its_service_down(tmp_path):
+    down = {"tool": "list_my_bookings", "logical_call": 1, "attempts": ["SERVER_ERROR"] * 3}
+    llm, _ = _failed_booking_session(tmp_path, attempts=("LOST_ACK", "TIMEOUT", "SERVER_ERROR"), extra=(down,))
+    llm.outputs = [json.dumps({"intents": [{"name": "list_bookings", "slots": {}}], "confirmation": None,
+                               "out_of_scope": False}), "You have one upcoming booking: BK-0008."]
+    later = _manager(tmp_path, llm, start="2026-12-03T10:00", case_id="X6-review")
+    assert "Last time" not in later.handle_turn("What bookings do I have?").reply
+    assert _request(later)["status"] == "FOUND_DONE"
+    later.close()
+
+    other = tmp_path / "other"
+    llm, _ = _failed_booking_session(other)
+    plan = {"scripted": [{"tool": "check_availability", "logical_call": 1, "attempts": ["SERVER_ERROR"] * 3}]}
+    llm.outputs = [json.dumps({"intents": [{"name": "check_availability", "slots": {"amenity": "GUEST_ROOM",
+                                                                                   "date": "2026-12-20"}}],
+                               "confirmation": None, "out_of_scope": False}),
+                   "I can't check the guest room right now; the system is not responding."]
+    later = _manager(other, llm, start="2026-12-03T10:00", fault_plan=plan, case_id="X6-review")
+    assert "Last time" not in later.handle_turn("Is the guest room free on the 20th?").reply
+    assert _request(later)["status"] == "NOT_DONE"
+    later.close()
+
+
+def test_a_followed_up_unconfirmed_write_stopped_again_stays_unconfirmed(tmp_path):
+    down = {"tool": "list_my_bookings", "logical_call": 1, "attempts": ["SERVER_ERROR"] * 3}
+    llm, _ = _failed_booking_session(tmp_path, attempts=("LOST_ACK", "TIMEOUT", "SERVER_ERROR"), extra=(down,))
+    llm.outputs = [json.dumps(o) if isinstance(o, dict) else o for o in [
+        GREETING, YES, {"thought": "slot", "action": {"tool": "check_availability", "args": TWELFTH}},
+        {"thought": "The check is down.", "final": "refuse"}, "I can't check the clubhouse right now."]]
+    plan = {"scripted": [{"tool": "check_availability", "logical_call": 1, "attempts": ["TIMEOUT"] * 3}]}
+    second = _manager(tmp_path, llm, start="2026-12-03T10:00", fault_plan=plan, case_id="X6-review")
+    second.handle_turn("Hello.")
+    second.handle_turn("Yes please.")
+    assert _request(second)["status"] == "UNCONFIRMED"
+    second.close()
+    llm.outputs = [json.dumps(GREETING)]
+    third = _manager(tmp_path, llm, start="2026-12-05T10:00", case_id="X6-review")
+    assert "on 1 Dec, I tried to book" in third.handle_turn("Hello.").reply
+    third.close()
+
+
+def test_a_request_done_or_refused_in_this_session_is_not_offered_back(tmp_path):
+    llm, _ = _failed_booking_session(tmp_path)
+    conn = connect(tmp_path / "runtime" / "society.db")
+    with conn:  # another flat takes the slot before the next session
+        conn.execute("INSERT INTO bookings VALUES ('BK-0099', 'R003', 'A-101', 'CLUBHOUSE', '2026-12-12', 'EVENING', "
+                     "'CONFIRMED', 1500, '2026-12-02T09:00', NULL)")
+    conn.close()
+    llm.outputs = [json.dumps(o) if isinstance(o, dict) else o for o in [
+        {"intents": [{"name": "book_amenity", "slots": TWELFTH}], "confirmation": None, "out_of_scope": False},
+        {"thought": "slot", "action": {"tool": "check_availability", "args": TWELFTH}},
+        {"thought": "Taken.", "final": "answer"}, "Sorry, the evening slot on Sat 12 Dec is already taken."]]
+    later = _manager(tmp_path, llm, start="2026-12-03T10:00", case_id="X6-review")
+    assert "Last time" not in later.handle_turn("Book the clubhouse on the 12th evening.").reply
+    later.close()
+
+
+def test_a_request_done_later_is_not_reopened_when_asked_for_again_during_an_outage(tmp_path):
+    _offer_accept_and_book(tmp_path)
+    plan = {"scripted": [{"tool": "check_availability", "logical_call": 1, "attempts": ["TIMEOUT"] * 3}]}
+    llm = ScriptedLLM([{"intents": [{"name": "book_amenity", "slots": TWELFTH}], "confirmation": None,
+                        "out_of_scope": False},
+                       {"thought": "slot", "action": {"tool": "check_availability", "args": TWELFTH}},
+                       {"thought": "The check is down.", "final": "refuse"}, "I can't check right now."])
+    later = _manager(tmp_path, llm, start="2026-12-05T10:00", fault_plan=plan, case_id="X6-review")
+    later.handle_turn("Book the clubhouse on the 12th evening, just to be sure.")
+    assert _request(later)["status"] == "DONE_LATER"
+    later.close()

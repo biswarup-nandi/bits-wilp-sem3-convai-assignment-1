@@ -35,8 +35,9 @@ class ConversationState:
     """Everything ServiceMate knows about the current session, kept outside the LLM and saved after every step:
     the transcript (history), the open request still missing details (frame), changes waiting for a yes or being run
     (pending, with idempotency keys), recent tool results (observations), circuit breakers and call counters, a
-    preference waiting for consent, and the short-term memory kept by code: session notes about the bookings and
-    tickets of this session, the subject in focus, and the running summary (summary strategy only)."""
+    preference waiting for consent, the follow-up of an earlier session's failed request offered in this session
+    (follow_up, Task 6), and the short-term memory kept by code: session notes about the bookings and tickets of this
+    session, the subject in focus, and the running summary (summary strategy only)."""
 
     session_id: str
     resident_id: str
@@ -55,6 +56,7 @@ class ConversationState:
     focus: str | None = None
     summary: str = ""
     summary_upto: int = 0
+    follow_up: dict | None = None
 
     def actions(self, *statuses: str) -> list[PendingAction]:
         items = [PendingAction(**p) for p in self.pending]

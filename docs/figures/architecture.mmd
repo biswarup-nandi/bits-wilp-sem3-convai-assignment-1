@@ -13,10 +13,10 @@ flowchart TB
 
     subgraph ORCH["Conversation manager (conversation_manager.py): one turn"]
         direction TB
-        CM["ConversationManager.handle_turn()"]
+        CM["ConversationManager.handle_turn()<br/>follow-up of failed requests (Task 6, follow_up.py):<br/>_follow_up_offer(), _follow_up_answer()"]
         NLU["<b>1 Understand</b><br/>nlu.py: Understander.understand()<br/>code checks: Understander._check()"]
         RT["<b>2 Route</b><br/>router.py: route()"]
-        H["<b>Pattern handlers</b><br/>_do_no_agent_faq() _do_router_refusal()<br/>_do_rule_refusal() _do_slot_filling()<br/>_do_single_tool() _do_memory_op()<br/>_do_react_agent() _do_confirm_pending()"]
+        H["<b>Pattern handlers</b><br/>_do_no_agent_faq() _do_router_refusal()<br/>_do_rule_refusal() _do_slot_filling()<br/>_do_single_tool() _do_memory_op()<br/>_do_react_agent() _do_confirm_pending()<br/>_do_follow_up_declined()"]
         AG["<b>3 Plan / act / observe (ReAct)</b><br/>agent.py: ReActAgent.run(), _think()<br/>precheck(), incomplete(), required_checks()<br/>record_observation()<br/>Task 3(c) baseline: baseline.py: PlanOnceAgent.run()"]
         RS["<b>4 Respond</b><br/>responder.py: Responder.compose()<br/>guards: Responder.check(),<br/>claims.py: unverified_claims()"]
         CM --> NLU --> RT -- "pattern" --> H
@@ -36,7 +36,7 @@ flowchart TB
 
     subgraph BACK["Back-end access: special challenge 4"]
         direction TB
-        EX["reliability.py: ToolExecutor.call()<br/>FaultInjector.decide(): 20% faults<br/>retry after 0.3 s, 0.6 s; CircuitBreaker: 3 in a row"]
+        EX["reliability.py: ToolExecutor.call()<br/>FaultInjector.decide(): 20% faults<br/>retry after 0.3 s, 0.6 s; CircuitBreaker: 3 in a row<br/>_read_back(): unacknowledged write saved? (Task 6)"]
         TL["tools.py: ToolRegistry.validate_args(), invoke()<br/>read: check_dues, check_availability, list_my_bookings,<br/>list_my_complaints, get_complaint_status, search_faq<br/>change (idempotent): book_amenity, cancel_booking, raise_complaint"]
         EX -- "invoke()" --> TL
     end
@@ -45,7 +45,7 @@ flowchart TB
         direction LR
         DB[("<b>Society database</b><br/>db.py: runtime/society.db<br/>bills, bookings, complaints,<br/>idempotency keys")]
         ST[("<b>Conversation state</b><br/>state.py: StateStore.load(), save(), scrub()<br/>runtime/state/&lt;resident&gt;.json<br/>history, open request, pending actions<br/>+ keys, breakers, session notes, summary")]
-        MEM[("<b>Long-term memory</b><br/>memory.py: MemoryStore<br/>set_fact(), record_event(), forget()<br/>rank_episodes(); runtime/memory.db:<br/>facts, one episode per booking or ticket")]
+        MEM[("<b>Long-term memory</b><br/>memory.py: MemoryStore<br/>set_fact(), record_event(), forget()<br/>rank_episodes(); runtime/memory.db:<br/>facts, one episode per booking, ticket<br/>or failed request")]
         LOG[("<b>Event log</b><br/>event_log.py: EventLog.write()<br/>Redactor masks names, emails<br/>logs/*.jsonl")]
     end
 

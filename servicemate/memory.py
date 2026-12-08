@@ -8,7 +8,8 @@ What is stored, and why
     updated when the record changes (booked -> cancelled, raised -> resolved), so memory never holds two versions of
     the same booking. It keeps what the resident said about it (purpose, guests) and the dates that matter: when it
     happened and the day it is for. A request that failed because a service was down has no record, so it is kept
-    as its own episode, and a later session can follow it up.
+    as its own episode (one per request, ref from follow_up.request_ref()), and a later session can follow it up
+    (Task 6): its status then records what became of it (done later, declined, no longer possible).
   Not stored: transcripts, other residents' data, anything the society records hold and that must be read fresh
   (dues, availability, a complaint's live status), and personal details the resident did not agree to save.
 
@@ -87,8 +88,32 @@ def render_episode(kind: str, status: str, data: dict, ref: str | None) -> str:
         elif data.get("visit_by"):
             text += f"; visit by {data['visit_by']}"
         return text
-    return f"Could not {data.get('action', 'complete a request')} on {short_day(data['on'])}: " \
-           f"{data.get('reason', 'the service was unavailable')}. Nothing was changed"
+    return render_request(status, data)
+
+
+def render_request(status: str, data: dict) -> str:
+    """A request the back-end outage stopped (kind failed_request), and what became of it (Task 6 follow-up). The
+    first clause says what happened at the time: nothing was changed, or it could not be confirmed (the change call
+    and the read-back both failed)."""
+    action, on = data.get("action", "complete a request"), short_day(data["on"])
+    reason = data.get("reason", "the service was unavailable")
+    if data.get("outcome") == "unconfirmed":
+        text = f"Tried to {action} on {on}, but {reason} and it could not be confirmed whether it went through"
+    else:
+        text = f"Could not {action} on {on}: {reason}. Nothing was changed"
+    if status == "DONE_LATER":
+        text += f"; done on {short_day(data['done_on'])} ({data.get('result_ref')})"
+    elif status == "FOUND_DONE":
+        text += f"; by {short_day(data['found_on'])} it had been done ({data.get('result_ref')})"
+    elif status == "FOLLOWED_UP":
+        text += f"; tried again on {short_day(data['followed_up_on'])}"
+    elif status == "DECLINED":
+        text += f"; on {short_day(data['declined_on'])} the resident chose not to try again"
+    elif status == "EXPIRED":
+        text += "; no longer possible"
+    elif status == "LAPSED":
+        text += "; offered again twice without an answer"
+    return text
 
 
 # ------------------------------------------------------------------------------------------------ ranking
