@@ -17,7 +17,7 @@ Every number below comes from the logs of real runs and was computed by [`script
   - A controlled variant (X3-03, the first choice free) showed that it proposes the fallback date without knowing whether the first choice is free. The same variant exposed a defect in ServiceMate's own code checks; after the fix, ReAct books the right date and the baseline still cannot.
 - **3(d) Failures and restart.** On 13 failure cases (FT-01 to FT-10, MS-04 and two new move scenarios), all 26 `log_expect` checks pass and every end state is right. FT-08, FT-09 and X3-01 continue an interrupted task from saved state; X3-01 is a move cut by a crash between its two changes, which the Task 2 code could not have finished. No Task 3 reply claimed an unverified success; a new claim guard checks each claim against the changes actually made.
 
-Model and set-up (as in Tasks 1 and 2):
+Model and set-up (as in the first Task 1 run and Task 2):
 
 - **Model:** `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f`, bfloat16, greedy decoding. It runs on the CPU (AMD Ryzen AI Max+ 395, 16 cores, 48 GB, Windows 11) with Hugging Face transformers 5.24 and torch 2.15.
 - **Faults:** profile `P1_random`, as the test plan prescribes for 3(b)-(c): 20% of attempts fail, seed 121. A case with a scripted fault plan gets only its scripted faults instead: the FT cases (FT-06 and FT-10 in the multi-step set too) and the scenarios X3-01 and X3-02. Under P1 the fault of an attempt depends only on `(seed, case, tool, call number, attempt)`, so the two systems meet the same faults when they make the same calls.

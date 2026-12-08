@@ -24,7 +24,7 @@ Every number below comes from the logs of real runs and was computed by [`script
   - No name or email of any resident appears in the Task 4 logs or console output.
 - **4(e) Token budget.** 4,000 tokens per call, 400 of them for the reply. Reading a prompt costs 9.2 s per 1,000 tokens on this CPU, and the largest prompt of the runs was 3,284 tokens, so no call of the chosen design needed a cut. The instructions take most of every prompt; saved memory and session notes take a median of 9 and 40 to 97 tokens. With the context capped at 250 tokens, the `priority` cut (oldest messages first, notes last) still answered the turn-14 probe correctly. The `in_order` rule of Tasks 1 to 3 cut the memory and notes first and answered with invented details.
 
-Model and set-up (as in Tasks 1 to 3):
+Model and set-up (as in the first Task 1 run and Tasks 2 and 3):
 
 - **Model:** `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f`, bfloat16, greedy decoding, on the CPU (AMD Ryzen AI Max+ 395, 16 cores, 48 GB, Windows 11) with Hugging Face transformers 5.24 and torch 2.15.
 - **Faults:** profile `P0_clean` (no injected faults), as the test plan prescribes for the 4(b) and 4(e) comparisons, so that only the variable under test changes. FT-08 keeps its scripted restart.

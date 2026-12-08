@@ -138,6 +138,8 @@ In the course's terms (workflow, router or agent), ServiceMate is a **router** i
 | `follow_up_declined` | Router → workflow: fixed reply (Task 6) | No | The resident says no to the offer, made in a later session, to retry a request that a back-end outage stopped. |
 | `react_agent` | Router → **agent**: the ReAct loop | Yes | Requests that change data, depend on another request, or need tool results to decide the next step. |
 
+**The representative requests.** The 11 requests come from the frozen test cases, so that every main kind of request in this domain appears: an FAQ (FAQ-01), an out-of-scope question (OOS-01), a rule refusal (BR-03), two questions in one message (MA-01), missing details (MD-01), memory and privacy (PRIV-01), two multi-step bookings (MS-01, MS-02) and three back-end failures (FT-03, FT-04 and FT-09, special challenge 4). Together they use 10 of the 11 patterns. `follow_up_declined` needs a failed request from an earlier session; the unit test `test_a_declined_follow_up_is_closed_and_not_offered_again` covers it.
+
 **Pattern chosen per turn, from the log:**
 
 | Case | Turn | Resident says | Pattern chosen by `router.route` | Why | LLM calls | Tokens in / out | Tool calls | Time |
@@ -390,7 +392,7 @@ Case FT-09: run `run-20261208-222222`, session 2026-12-01T10:00, resident R005.
   - The NLU repeated an intent (MS-01, 170 output tokens) and invented optional slots. Task 2(c) added the checks that now remove them before routing.
   - The model proposed paid bookings before checking dues, and each rejection cost a think step. Task 3 made code run the missing check instead.
   - One reply mentioned a "resident portal" that does not exist (FT-09 turn 3), and some said a fee "has been added" to the bill when it "will be added". Neither appears in the final run: all 5 booking confirmations say "will be added".
-  - An agent turn took 2-3 minutes. Task 5 added the prefix cache: the same outputs with 39% less LLM time.
+  - An agent turn took 2-3 minutes, and the first version of this document listed GPU inference on Prayogshala and caching the fixed prompt prefix as Task 5 options. Task 5 added the prefix cache: the same outputs with 39% less LLM time.
 
 ## Reproduce
 

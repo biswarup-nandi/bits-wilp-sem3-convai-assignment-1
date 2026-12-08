@@ -21,13 +21,15 @@ Every number below comes from the logs of real runs and was computed by [`script
 
   The output caps (220, 200, 160 tokens) come from the lengths of every logged call; only runaway outputs ever hit one.
 
-Model and set-up (as in Task 1):
+Model and set-up (as in the first Task 1 run):
 
 - **Model:** `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f`, bfloat16, no quantization.
 - **Inference:** Hugging Face transformers 5.24 with torch 2.15 (CPU build) and Python 3.13, batch size 1, on an AMD Ryzen AI Max+ 395 (16 cores, 48 GB RAM, Windows 11). Two experiment processes ran side by side with 8 threads each, so latencies are about twice the Task 1 single-process figures. Compare latencies within a table, not with Task 1.
 - **Decoding:** greedy (temperature 0) unless a table says otherwise. Sampling uses top-p 0.9 and a fixed seed per turn.
 - **Faults:** profile `P0_clean`, as the test plan prescribes for prompting comparisons. The FT cases keep their scripted faults.
 - **When:** all runs were made on 1 December 2026, except for three continuations on 6 December, which used the same commands, code, prompts and settings. The Task 1-prompt run (5 turns left) and the sampling run (44 turns left) had been interrupted and were finished; the harness skips turns already in its log, so no turn was run twice. The step-by-step prompt had first been run on the 42 harder turns only; its other 104 turns were added so that all four prompts are compared on all 146 turns.
+
+**"The Task 1 run".** In this document, "the Task 1 run" is the first run of the Task 1 cases ([`logs/task1_runs.jsonl`](../logs/task1_runs.jsonl), run `run-20261129-222731`), made with the Task 1 code and prompts. [Task 1](task1_design.md) now also shows the same cases run on the final code.
 
 **What was run**
 
