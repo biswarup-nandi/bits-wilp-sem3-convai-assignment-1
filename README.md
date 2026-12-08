@@ -68,7 +68,7 @@ python test-data/tests/validate_test_data.py --log logs/task1_runs.jsonl
 npx -y @mermaid-js/mermaid-cli -i docs/figures/architecture.mmd -o docs/figures/architecture.png -b white -s 2
 ```
 
-`logs/dev_*.jsonl` files are ignored by git. The reported Task 1 evidence is `logs/task1_runs.jsonl`; the exact commands that produced it and its tables are in the Reproduce section of the [Task 1 design](docs/task1_design.md#reproduce). Do not append trial runs to it.
+`logs/dev_*.jsonl` files are ignored by git. The reported Task 1 evidence is `logs/task1_final_runs.jsonl`: the Task 1 cases run again on the final code. `logs/task1_runs.jsonl` is the first run, on the Task 1 version of the code; Task 2 replays its calls. The exact commands that produced both logs and their tables are in the Reproduce section of the [Task 1 design](docs/task1_design.md#reproduce). Do not append trial runs to either log.
 
 ## Task 2 experiments
 

@@ -13,10 +13,10 @@ flowchart TB
 
     subgraph ORCH["Conversation manager (conversation_manager.py): one turn"]
         direction TB
-        CM["ConversationManager.handle_turn()<br/>follow-up of failed requests (Task 6, follow_up.py):<br/>_follow_up_offer(), _follow_up_answer()"]
+        CM["ConversationManager.handle_turn()<br/>privacy guard before routing (Task 4): _other_residents()<br/>follow-up of failed requests (Task 6, follow_up.py):<br/>_follow_up_offer(), _follow_up_answer()"]
         NLU["<b>1 Understand</b><br/>nlu.py: Understander.understand()<br/>code checks: Understander._check()"]
         RT["<b>2 Route</b><br/>router.py: route()"]
-        H["<b>Pattern handlers</b><br/>_do_no_agent_faq() _do_router_refusal()<br/>_do_rule_refusal() _do_slot_filling()<br/>_do_single_tool() _do_memory_op()<br/>_do_react_agent() _do_confirm_pending()<br/>_do_follow_up_declined()"]
+        H["<b>Pattern handlers</b><br/>_do_no_agent_faq() _do_router_refusal()<br/>_do_rule_refusal() _do_slot_filling()<br/>_do_single_tool() _do_memory_op()<br/>_do_memory_consent() _do_small_talk()<br/>_do_react_agent() _do_confirm_pending()<br/>_do_follow_up_declined()"]
         AG["<b>3 Plan / act / observe (ReAct)</b><br/>agent.py: ReActAgent.run(), _think()<br/>precheck(), incomplete(), required_checks()<br/>record_observation()<br/>Task 3(c) baseline: baseline.py: PlanOnceAgent.run()"]
         RS["<b>4 Respond</b><br/>responder.py: Responder.compose()<br/>guards: Responder.check(),<br/>claims.py: unverified_claims()"]
         CM --> NLU --> RT -- "pattern" --> H

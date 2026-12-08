@@ -25,7 +25,7 @@ from servicemate.memory import MemoryStore, rank_episodes  # noqa: E402
 from servicemate.nlu import Intent, NLUResult, Understander, extract_json  # noqa: E402
 from servicemate.reliability import CircuitBreaker, FaultInjector, SimulatedCrash, ToolExecutor  # noqa: E402
 from servicemate.responder import Responder  # noqa: E402
-from servicemate.router import route  # noqa: E402
+from servicemate.router import PATTERNS, route  # noqa: E402
 from servicemate.privacy import scan_stores  # noqa: E402
 from servicemate.short_term import ShortTermMemory, clean_purpose  # noqa: E402
 from servicemate.state import AWAITING, ConversationState, PendingAction  # noqa: E402
@@ -240,6 +240,17 @@ def test_architecture_diagram_names_exist_in_the_code():
     assert not missing, missing
     for prompt in re.findall(r"\b(\w+_prompt\.md)\b", diagram):
         assert (root / "prompts" / prompt).exists(), prompt
+
+
+def test_architecture_diagram_shows_the_handler_of_every_pattern():
+    """The other direction: every pattern the router can choose has a handler, and the diagram shows each one."""
+    root = Path(__file__).resolve().parents[1]
+    diagram = (root / "docs" / "figures" / "architecture.mmd").read_text(encoding="utf-8")
+    manager = (root / "servicemate" / "conversation_manager.py").read_text(encoding="utf-8")
+    handlers = set(re.findall(r"def (_do_\w+)\(", manager))
+    assert handlers == {f"_do_{pattern}" for pattern in PATTERNS}
+    shown = set(re.findall(r"\b(_do_\w+)\(\)", diagram))
+    assert handlers <= shown, handlers - shown
 
 
 def test_unclosed_list_from_a_real_run_is_repaired_in_code():

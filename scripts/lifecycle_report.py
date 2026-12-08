@@ -27,6 +27,12 @@ def cell(text: str) -> str:
     return text.replace("|", "\\|")
 
 
+def tokens_in(e: dict) -> str:
+    """Prompt tokens, with the part the prefix cache reused when the log records it (runs since Task 5)."""
+    cached = e.get("cached_tokens")
+    return f"{e['prompt_tokens']} ({cached} cached)" if cached else str(e["prompt_tokens"])
+
+
 def load(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
@@ -47,7 +53,7 @@ def step_row(e: dict) -> tuple | None:
     if ev == "llm_call":
         label = {"understand": "Understand (LLM)", "plan": f"Plan: think (LLM, step {e.get('step')})",
                  "respond": "Respond (LLM)"}[e["stage"]]
-        return (label, comp, short(e["output"], 220), e["prompt_tokens"], e["completion_tokens"],
+        return (label, comp, short(e["output"], 220), tokens_in(e), e["completion_tokens"],
                 f"{e['latency_ms'] / 1000:.1f} s")
     if ev == "nlu_result":
         issues = "; ".join(f"{i['code']}" + (f" {i.get('llm')} -> {i.get('code_value')}" if "code_value" in i else "")
@@ -136,9 +142,10 @@ def lifecycle_markdown(events: list[dict], case_spec: str) -> str:
                 n += 1
                 out.append("| " + " | ".join([str(n)] + [cell(str(c)) for c in row]) + " |")
         if summary:
+            cached = f" ({summary['cached_tokens']} cached)" if summary.get("cached_tokens") else ""
             out.append(f"| | **Turn total** | pattern `{summary['pattern']}` | {summary['llm_calls']} LLM calls, "
                        f"{summary['logical_tool_calls']} tool calls ({summary['tool_attempts']} attempts) | "
-                       f"**{summary['prompt_tokens']}** | **{summary['completion_tokens']}** | "
+                       f"**{summary['prompt_tokens']}**{cached} | **{summary['completion_tokens']}** | "
                        f"{summary['wall_ms'] / 1000:.1f} s |")
     return "\n".join(out) + "\n"
 
@@ -156,42 +163,55 @@ def pattern_markdown(events: list[dict], case_ids: list[str]) -> str:
             r = routes.get(e["turn"], {})
             out.append(f"| {case_id} | {e['turn']} | {cell(short(messages.get(e['turn'], ''), 70))} | "
                        f"`{e['pattern']}` | {cell(short(r.get('reason', ''), 90))} | {e['llm_calls']} | "
-                       f"{e['prompt_tokens']} / {e['completion_tokens']} | {e['logical_tool_calls']} | "
+                       f"{tokens_in(e)} / {e['completion_tokens']} | {e['logical_tool_calls']} | "
                        f"{e['wall_ms'] / 1000:.1f} s |")
     return "\n".join(out) + "\n"
 
 
 def costs_markdown(events: list[dict], case_ids: list[str]) -> str:
-    """Average cost per pattern and token share per lifecycle stage over the given cases (latest run of each)."""
+    """Average cost per pattern and token share per lifecycle stage over the given cases (latest run of each).
+    For runs that log the prefix cache's reuse (since Task 5), a column shows how many prompt tokens it reused."""
     rows = [e for c in case_ids for e in latest_run_events(events, c)]
     turns = [e for e in rows if e["event"] == "turn_summary"]
+    cache = any("cached_tokens" in e for e in rows if e["event"] == "llm_call")
     by_pattern: dict[str, list] = {}
     for e in turns:
-        p = by_pattern.setdefault(e["pattern"], [0, 0, 0, 0, 0.0])
+        p = by_pattern.setdefault(e["pattern"], [0, 0, 0, 0, 0.0, 0])
         p[0] += 1
         p[1] += e["llm_calls"]
         p[2] += e["prompt_tokens"]
         p[3] += e["completion_tokens"]
         p[4] += e["wall_ms"]
-    out = ["| Pattern | Turns | LLM calls per turn | Tokens in per turn | Tokens out per turn | Time per turn |",
-           "|---|---|---|---|---|---|"]
-    for name, (n, calls, tin, tout, wall) in sorted(by_pattern.items(), key=lambda x: x[1][2] / x[1][0]):
-        out.append(f"| `{name}` | {n} | {calls / n:.1f} | {tin / n:,.0f} | {tout / n:,.0f} | {wall / n / 1000:.1f} s |")
+        p[5] += e.get("cached_tokens") or 0
+    cached_head, cached_rule = (" of which cached |", "---|") if cache else ("", "")
+    out = [f"| Pattern | Turns | LLM calls per turn | Tokens in per turn |{cached_head} Tokens out per turn "
+           f"| Time per turn |", f"|---|---|---|---|{cached_rule}---|---|"]
+    for name, (n, calls, tin, tout, wall, cached) in sorted(by_pattern.items(), key=lambda x: x[1][2] / x[1][0]):
+        cached_cell = f" {cached / n:,.0f} |" if cache else ""
+        out.append(f"| `{name}` | {n} | {calls / n:.1f} | {tin / n:,.0f} |{cached_cell} {tout / n:,.0f} | "
+                   f"{wall / n / 1000:.1f} s |")
     stages: dict[str, list] = {}
     for e in rows:
         if e["event"] == "llm_call":
-            s = stages.setdefault(e["stage"], [0, 0, 0])
+            s = stages.setdefault(e["stage"], [0, 0, 0, 0])
             s[0] += 1
             s[1] += e["prompt_tokens"]
             s[2] += e["completion_tokens"]
+            s[3] += e.get("cached_tokens") or 0
     total_in = sum(s[1] for s in stages.values()) or 1
     total_out = sum(s[2] for s in stages.values()) or 1
-    out += ["", "| Lifecycle stage | LLM calls | Tokens in (share) | Tokens out (share) |", "|---|---|---|---|"]
+    total_cached = sum(s[3] for s in stages.values())
+    out += ["", f"| Lifecycle stage | LLM calls | Tokens in (share) |{cached_head} Tokens out (share) |",
+            f"|---|---|---|{cached_rule}---|"]
     for name in ("understand", "plan", "respond"):
         if name in stages:
-            c, tin, tout = stages[name]
-            out.append(f"| {name} | {c} | {tin:,} ({tin / total_in:.0%}) | {tout:,} ({tout / total_out:.0%}) |")
-    out.append(f"| **all** | {sum(s[0] for s in stages.values())} | **{total_in:,}** | **{total_out:,}** |")
+            c, tin, tout, cached = stages[name]
+            cached_cell = f" {cached:,} ({cached / tin:.0%}) |" if cache else ""
+            out.append(f"| {name} | {c} | {tin:,} ({tin / total_in:.0%}) |{cached_cell} "
+                       f"{tout:,} ({tout / total_out:.0%}) |")
+    cached_cell = f" **{total_cached:,} ({total_cached / total_in:.0%})** |" if cache else ""
+    out.append(f"| **all** | {sum(s[0] for s in stages.values())} | **{total_in:,}** |{cached_cell} "
+               f"**{total_out:,}** |")
     return "\n".join(out) + "\n"
 
 
@@ -201,10 +221,14 @@ def header_markdown(events: list[dict]) -> str:
         return ""
     h = headers[-1]
     llm = h["llm"]
+    cpu = f" ({llm['cpu']})" if llm.get("cpu") else ""
+    cache = ", prefix cache on" if str(llm.get("prefix_cache", "")).startswith("on") else ""
+    code = f", code SHA-256 `{h['code_sha256'][:12]}`" if h.get("code_sha256") else ""
     return (f"Run `{h['run_id']}`: model `{llm.get('model')}` (revision `{str(llm.get('revision'))[:10]}`), "
-            f"{llm.get('backend')}, dtype {llm.get('dtype')}, device {llm.get('device')}, torch {llm.get('torch')}, "
-            f"transformers {llm.get('transformers')}, {llm.get('threads')} threads, batch size 1, greedy decoding; "
-            f"fault profile `{h['settings']['fault_profile']}`; git `{h.get('git_commit')}`.\n")
+            f"{llm.get('backend')}, dtype {llm.get('dtype')}, device {llm.get('device')}{cpu}, "
+            f"torch {llm.get('torch')}, transformers {llm.get('transformers')}, {llm.get('threads')} threads, "
+            f"batch size 1, greedy decoding{cache}; fault profile `{h['settings']['fault_profile']}`; "
+            f"git `{h.get('git_commit')}`{code}.\n")
 
 
 def main() -> None:
