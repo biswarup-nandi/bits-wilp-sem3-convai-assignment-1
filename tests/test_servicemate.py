@@ -227,19 +227,23 @@ def test_reply_never_asks_to_confirm_when_nothing_is_pending():
 
 
 def test_architecture_diagram_names_exist_in_the_code():
-    """Every file and function named in docs/figures/architecture.mmd must exist (the diagram matches the code)."""
+    """Every file and function named in the architecture diagrams must exist (the diagrams match the code): the full
+    one (architecture.mmd) and the one-page version for the report (architecture_report.mmd)."""
     root = Path(__file__).resolve().parents[1]
-    diagram = (root / "docs" / "figures" / "architecture.mmd").read_text(encoding="utf-8")
     source = {p.name: p.read_text(encoding="utf-8") for p in (root / "servicemate").glob("*.py")}
     source.update({p.name: p.read_text(encoding="utf-8") for p in (root / "scripts").glob("*.py")})
-    files = set(re.findall(r"\b(\w+\.py)\b", diagram))
-    assert files and files <= set(source), files - set(source)
     all_code = "\n".join(source.values())
-    names = set(re.findall(r"\b(\w+)\(\)", diagram))
-    missing = {n for n in names if not re.search(rf"\bdef {n}\(|\bclass {n}\b", all_code)}
-    assert not missing, missing
-    for prompt in re.findall(r"\b(\w+_prompt\.md)\b", diagram):
-        assert (root / "prompts" / prompt).exists(), prompt
+    diagrams = sorted((root / "docs" / "figures").glob("architecture*.mmd"))
+    assert {p.name for p in diagrams} >= {"architecture.mmd", "architecture_report.mmd"}
+    for path in diagrams:
+        diagram = path.read_text(encoding="utf-8")
+        files = set(re.findall(r"\b(\w+\.py)\b", diagram))
+        assert files and files <= set(source), (path.name, files - set(source))
+        names = set(re.findall(r"\b(\w+)\(\)", diagram))
+        missing = {n for n in names if not re.search(rf"\bdef {n}\(|\bclass {n}\b", all_code)}
+        assert not missing, (path.name, missing)
+        for prompt in re.findall(r"\b(\w+_prompt\.md)\b", diagram):
+            assert (root / "prompts" / prompt).exists(), prompt
 
 
 def test_architecture_diagram_shows_the_handler_of_every_pattern():

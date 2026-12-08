@@ -63,9 +63,10 @@ python scripts/lifecycle_report.py --log logs/dev_runs.jsonl --lifecycle MS-01 -
 python -m pytest tests -q
 python test-data/tests/validate_test_data.py --log logs/task1_runs.jsonl
 
-# Re-render the architecture diagram (needs Node.js; if puppeteer cannot find its Chrome, add -p with a
-# puppeteer config whose "executablePath" is a local Chrome or Edge)
+# Re-render the architecture diagrams, the full one and the one-page version for the report (needs Node.js; if
+# puppeteer cannot find its Chrome, add -p with a puppeteer config whose "executablePath" is a local Chrome or Edge)
 npx -y @mermaid-js/mermaid-cli -i docs/figures/architecture.mmd -o docs/figures/architecture.png -b white -s 2
+npx -y @mermaid-js/mermaid-cli -i docs/figures/architecture_report.mmd -o docs/figures/architecture_report.png -b white --size 1400 -s 2
 ```
 
 `logs/dev_*.jsonl` files are ignored by git. The reported Task 1 evidence is `logs/task1_final_runs.jsonl`: the Task 1 cases run again on the final code. `logs/task1_runs.jsonl` is the first run, on the Task 1 version of the code; Task 2 replays its calls. The exact commands that produced both logs and their tables are in the Reproduce section of the [Task 1 design](docs/task1_design.md#reproduce). Do not append trial runs to either log.

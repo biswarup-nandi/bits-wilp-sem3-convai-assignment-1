@@ -9,7 +9,7 @@ Everything in 1(c) and 1(d) comes from real runs of the code in this repository.
 Model and set-up for the final run:
 
 - **Model:** `Qwen/Qwen3-4B-Instruct-2507`, revision `cdbee75f`.
-- **Inference:** Hugging Face transformers 5.24 with torch 2.15, float32, on CPU (Intel Core i9-11900K, 8 threads), batch size 1, with the prefix cache of Task 5.
+- **Inference:** Hugging Face transformers 5.24 with torch 2.15 on Python 3.13, float32 with no quantization, on CPU (Intel Core i9-11900K, 8 threads), batch size 1, with the prefix cache of Task 5.
 - **Decoding:** greedy (temperature 0).
 - **Faults:** profile `P0_clean`, with each FT case's scripted faults.
 - **Memory and context:** the final settings: short-term strategy `notes` with a 6-message window, and a context budget of 4,000 tokens per call.
@@ -47,6 +47,8 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 ![Figure 1: ServiceMate architecture](figures/architecture.png)
 
 *Figure 1. ServiceMate architecture. Each box names the file and function that implements it. The diagram source is [`figures/architecture.mmd`](figures/architecture.mmd). Two unit tests keep it in step with the code: `test_architecture_diagram_names_exist_in_the_code` fails if any file or function named in the diagram does not exist, and `test_architecture_diagram_shows_the_handler_of_every_pattern` fails if the handler of any pattern the router can choose is missing from it. Task 3 added the re-plan path (a confirmed change or a direct read that fails goes back to the agent), `incomplete()` and `required_checks()`, the plan-once baseline it is compared with, and the claim guard `unverified_claims()`; see [Task 3](task3_tools_react.md). Task 4 added the short-term memory (`short_term.py`), the budget cut strategies of the context builder, a new long-term memory with one episode per booking or ticket, and the privacy guard `_other_residents()`, which refuses a request about another flat or resident before any tool runs; see [Task 4](task4_memory.md). Task 6 added the read-back of a change that got no reply (`_read_back()`) and the follow-up of a failed request in the resident's next session (`follow_up.py`, `_follow_up_offer()`, `_follow_up_answer()`); see [Task 6](task6_challenge_improvement.md).*
+
+**One-page version for the report.** Figure 1 needs a whole A4 page to be read. [`figures/architecture_report.png`](figures/architecture_report.png) shows the same architecture in about 60% of a page: the same components and real names, with one or two functions per box (source [`figures/architecture_report.mmd`](figures/architecture_report.mmd)). The first unit test above checks its names too; Figure 1 keeps every handler and helper.
 
 | Component (brief's term) | File and function | What it does |
 |---|---|---|
@@ -120,18 +122,18 @@ It also answers society FAQs, and remembers the resident's preferences (only wit
 
 ## 1(c) Choosing the right pattern
 
-In the course's terms (workflow, router or agent), ServiceMate is a **router** in front of fixed **workflows** and one **agent**. `router.route()` is plain code: it reads the structured output of the understand step and picks, for each turn, the cheapest pattern that is safe, so routing adds no LLM call. Two checks in `ConversationManager.handle_turn()` can override its choice: a "no" to the offer to retry a failed request (Task 6), and the privacy guard `_other_residents()` (Task 4). There are 11 patterns, and only `react_agent` is an agent:
+In the course's terms (workflow, router or agent), ServiceMate is a **router** in front of fixed **workflows** and one **agent**. `router.route()` is plain code: it reads the structured output of the understand step and picks, for each turn, the cheapest pattern that is safe, so routing adds no LLM call. Two checks in `ConversationManager.handle_turn()` can override its choice: a "no" to the offer to retry a failed request (Task 6), and the privacy guard `_other_residents()` (Task 4). There are 11 patterns. Only `react_agent` starts the agent, but two workflows hand over to it when a step fails, so the plan can adapt instead of stopping (Task 3; the re-plan arrow in Figure 1):
 
 | Pattern (handler) | Course pattern | Agent? | When |
 |---|---|---|---|
 | `no_agent_faq` | Router → workflow: FAQ lookup, answer returned as written | No | Only FAQ questions. |
 | `router_refusal` | Router → refusal, no tools | No | Out of scope, a request for an exception to the rules, or (since Task 4) a message that names another flat or resident. |
 | `rule_refusal` | Router → refusal decided by a code check | No | A code check on the understood request already shows a rule blocks it (for example, a date past the booking window). |
-| `single_tool` | Router → workflow: direct read calls, then one reply | No | One or two independent read requests. |
+| `single_tool` | Router → workflow: direct read calls, then one reply; hands over to the agent if a read fails | Only to re-plan | One or two independent read requests. If a read returns a permanent error (for example an unknown ticket), the agent re-plans from the error. |
 | `slot_filling` | Router → workflow: ask for the missing details | No | A booking or complaint is missing details: ask for exactly those details. |
 | `memory_op` | Router → workflow: deterministic memory operation | No | Save a fact the resident asks to be remembered (or ask first, when a preference was only mentioned), recall the resident's facts, or forget one. |
 | `memory_consent` | Router → workflow: save or drop on yes or no | No | The answer to a request to save a preference. |
-| `confirm_pending` | Router → workflow: run the confirmed changes | No | A yes or no to pending changes: run them with their saved keys, or drop them. |
+| `confirm_pending` | Router → workflow: run the confirmed changes; hands over to the agent if a rule refuses one | Only to re-plan | A yes or no to pending changes: run them with their saved keys, or drop them. If a rule refuses a change at the last moment (the slot was taken after the check, FT-10), the agent re-plans and offers what is still possible. |
 | `small_talk` | Router → one reply, no tools | No | Greetings, questions about the conversation, unclear messages, and "try again" after the breaker opened (a code-written reply). |
 | `follow_up_declined` | Router → workflow: fixed reply (Task 6) | No | The resident says no to the offer, made in a later session, to retry a request that a back-end outage stopped. |
 | `react_agent` | Router → **agent**: the ReAct loop | Yes | Requests that change data, depend on another request, or need tool results to decide the next step. |
@@ -414,5 +416,5 @@ Greedy decoding with a pinned model revision gives the same outputs on the same 
 |---|---|
 | Diagram matches the code | Figure 1 uses real file and function names. Two unit tests check it in both directions: `test_architecture_diagram_names_exist_in_the_code` (every file and function named in the figure exists) and `test_architecture_diagram_shows_the_handler_of_every_pattern` (every pattern the router can choose has its handler in the figure). |
 | Design choices and alternatives explained | The "Main design choices and rejected alternatives" table (12 decisions), with evidence from runs |
-| Well-reasoned pattern choices | 1(c): in the course's terms, a router in front of fixed workflows and one agent; 11 patterns, 10 of them without an agent. 11 representative requests (23 turns), each with its course pattern, the pattern the router really chose and what it cost. |
+| Well-reasoned pattern choices | 1(c): in the course's terms, a router in front of fixed workflows and one agent. 11 patterns: only `react_agent` starts the agent, and two workflows hand over to it when a step fails. 11 representative requests (23 turns), each with its course pattern, the pattern the router really chose and what it cost. |
 | Lifecycle shown with real output and tokens | 1(d): MS-01 (multi-step, two turns), FAQ-01 (no agent) and FT-04, FT-03 and FT-09 (failures and restart), from `logs/task1_final_runs.jsonl`: the final code, with the tokens of every step and the part of each prompt the prefix cache reused |
