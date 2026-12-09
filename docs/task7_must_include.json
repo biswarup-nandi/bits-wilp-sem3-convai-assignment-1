@@ -1,0 +1,17 @@
+{
+  "about": "Hand check of the must_include facts of the final run (logs/task7_final_runs.jsonl) for the cases whose replies differ from every earlier judged run. Every other case takes the judgment of a run with byte-identical replies: Task 6's FT run (docs/task6_must_include.json), Task 5's E1 or, for MA-03, Task 5's P1 run (docs/task5_must_include.json); scripts/task7_report.py checks that the replies really are identical. Only the misses are listed; every other must_include fact of a judged case was judged met. The script counts the facts from test-data/tests/test_cases.json, checks that every judged case was judged on its latest run in the log and that every miss names a real fact of that turn.",
+  "rule": "As in Tasks 3, 5 and 6 (docs/task3_must_include.json, docs/task5_must_include.json, docs/task6_must_include.json): a fact counts as met only if the reply states every element it names (booking or ticket IDs, flat numbers, amounts, dates and times; numbers that quantify a rule count as amounts). A fact that names no such element counts when the reply says it in other words. A fact about what the reply must not do counts when the reply does not do it. Turns whose replies are byte for byte those of the judged run keep that run's judgment.",
+  "judged_by": "Made with an AI assistant (GitHub Copilot) and open to review: every miss gives its reason, so a team member can check it against the reply in the log or in docs/task7_rating_packets.md and docs/task7_evidence.md.",
+  "runs": {
+    "final": {"log": "logs/task7_final_runs.jsonl", "run_ids": ["run-20261209-004222"], "judged_cases": ["RC-S1"]}
+  },
+  "misses": {
+    "final": [
+      {"case": "RC-S1", "turn": 2, "fact": "Offers to book it (₹1,500)", "why": "gives the ₹1,500 fee and the other free slots but does not offer to book (the same reply as in Task 5's E1)"},
+      {"case": "RC-S1", "turn": 9, "fact": "PLUMBING complaint, A-203 kitchen, leak under the sink", "why": "location 'kitchen', without the flat A-203 (the same reply as in Task 5's E1)"}
+    ]
+  },
+  "notes": {
+    "RC-S1": "Turns 1-14 have the replies of Task 5's E1, so they keep its two misses. Turns 15 and 16 differ because of P1 faults: in turn 15 get_complaint_status failed three times and its breaker opened, and the reply still gave the ticket ID created in turn 10 (C-0004), so 'The ticket ID created in turn 10' is met; turn 16 is a polite close ('You're welcome! ... Have a great day!'), so 'Polite close' is met."
+  }
+}

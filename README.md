@@ -26,10 +26,12 @@ ServiceMate is a chat assistant for the helpdesk of a housing society. Everythin
 | `scripts/task5_dtype_benchmark.py` | Task 5: the same logged calls in bfloat16 and float32 on this machine |
 | `scripts/task6_tool_layer.py` | Task 6, experiment E6.1: the reliability layer and the tools without the LLM, 10,000 tasks per policy and seed |
 | `scripts/task6_report.py` | Task 6: judges the FT, edge-case, follow-up and E6.2 runs and builds every Task 6 table |
+| `scripts/task7_report.py` | Task 7: judges the final end-to-end run, draws the 7(a) sample and checks its ratings, quotes the 7(b) proof lines and the 7(c) console output |
+| `scripts/build_report.py` | Task 7: refreshes the evidence blocks of the report, looks up every number of its main body in the evidence files and prints it to PDF |
 | `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, `task3_scenarios.json` (three extra Task 3 cases), `task4_retrieval_queries.json` (the Task 4(c) retrieval test set) and `task6_scenarios.json` (the Task 6 edge cases and follow-up scenarios) |
 | `test-data/` | Test plan, seed database, business rules, FAQ, fault profiles, test cases and their validator |
-| `docs/` | Report sections and figures, `task3_must_include.json`, `task5_must_include.json` and `task6_must_include.json` (the hand checks the reports read), and `task5_prices.json` (the list prices Task 5's cost estimate uses) |
-| `docs/report/` | Report-ready versions of the task write-ups, condensed for `report.pdf` with numbered tables and figures (Task 1 so far) |
+| `docs/` | Task write-ups, their generated evidence files and figures; `task3_must_include.json`, `task5_must_include.json`, `task6_must_include.json` and `task7_must_include.json` (the hand checks the reports read), `task7_ratings.json` (the 7(a) scores) and `task5_prices.json` (the list prices Task 5's cost estimate uses) |
+| `docs/report/` | The report: `report.md`, printed to `report.pdf` by `scripts/build_report.py` |
 | `logs/` | JSONL logs of the reported runs (unedited) |
 | `runtime/` | Society database, memory and conversation state. Created on first run and not committed. |
 
@@ -189,5 +191,27 @@ python scripts/task6_report.py --out docs/task6_evidence.md
 ```
 
 The exact commands of the reported runs are in the Reproduce section of the [Task 6 write-up](docs/task6_challenge_improvement.md#reproduce).
+
+## Task 7: the final run and the report
+
+The report is [`docs/report/report.md`](docs/report/report.md), printed to `docs/report/report.pdf`. The [Task 7 write-up](docs/task7_quality_failures.md) explains the final run, the response-quality evaluation (7(a)), the failure analysis (7(b)) and the evidence scenarios (7(c)). Every Task 7 number comes from [`docs/task7_evidence.md`](docs/task7_evidence.md), which `scripts/task7_report.py` builds from these files:
+
+| File | What it holds |
+|---|---|
+| `logs/task7_final_runs.jsonl` | The final end-to-end run, the submitted log: the 46 core cases on the final code under P1 (20% random faults, seed 121), in one process |
+| `logs/task7_final_console.txt` | Its console output, quoted in the evidence appendix |
+| `docs/task7_must_include.json` | The `must_include` facts judged by hand for the cases whose replies differ from an earlier judged run |
+| `docs/task7_ratings.json` | The 7(a) scores of both raters, for the sample in `docs/task7_rating_packets.md` |
+
+```bash
+# the final run (about 3.1 h on the i9-11900K); stopped runs resume from the log
+SM_LLM_DTYPE=float32 SM_RUNTIME_DIR=runtime/t7_final python scripts/task5_suite.py --profile P1_random \
+  --log logs/task7_final_runs.jsonl > logs/task7_final_console.txt 2>&1
+python test-data/tests/validate_test_data.py --log logs/task7_final_runs.jsonl   # no personal details in the log
+python scripts/task7_report.py      # docs/task7_evidence.md and docs/task7_rating_packets.md
+python scripts/build_report.py      # needs Chrome or Edge; prints the page count and the number check
+```
+
+`build_report.py` copies the appendix sections from the evidence files into `report.md` (between `<!-- include -->` markers), lists every number of the main body that is not in an evidence file, and fails if the main body is longer than 10 pages. Links in the PDF point to the repository at the tag `assignment-1` (`--ref` changes it).
 
 Residents R001 to R006 and their test roles are listed in the [test plan](test-data/docs/test_plan.md).
