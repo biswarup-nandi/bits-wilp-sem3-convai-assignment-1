@@ -526,6 +526,8 @@ Greedy decoding everywhere has one more benefit that matters for this assignment
 
 The rule sends 30 turns to step-by-step and finds 17 of the 33 harder turns. It gains 3 turns over few-shot and loses none (exact McNemar p = 0.25), for about 1 s more at the median. So it was **not switched on**: the gain is not significant, it was measured on the same turns its author had read, and neither prompt reaches the checklist's targets with this model (at best 11 of 18 turns with several requests, 61%, against 85%, and 13 of 15 with missing details, 87%, against 95%). Reaching them needs a stronger understand step (a larger or fine-tuned model), not another prompt rule. The unseen turns below are the fair test of all three.
 
+**On the 44 unseen turns** ([`task2_selective.md`](task2_selective.md#on-unseen-turns-checklist-sm-16), written after Task 7 and used only for this evaluation), the checklist's target for several requests (SM-14, 85%) is reached: 12 of 14 such turns with the selective rule (86%) and 13 of 14 with step-by-step (93%), against 11 of 14 with few-shot (79%). It is not reached on the frozen and unseen turns together (selective 22 of 32, 69%; step-by-step 24 of 32, 75%), and the samples are small (12 of 14 has a 95% interval of 60-96%). Missing details stay below SM-15's 95% (7 of 10 with few-shot or the selective rule, 8 of 10 with step-by-step). The understand step was left unchanged: the gain on the frozen turns was not significant, and switching selective step-by-step on in the live system would need both final runs again (disclosed in report section 8).
+
 ## What Task 2 changed in ServiceMate
 
 | File | Change | Part |
