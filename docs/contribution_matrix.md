@@ -56,8 +56,7 @@ The script has each member open their own commits and show their row on camera, 
 1. **`c6bc199` and `604b1b2` are not Biswarup Nandi's commits.** The script names them as his, and they are the Task 2 commits: in this folder `c6bc199` ("add the nlp assignments and conv ai data") adds the prompt variants and the Task 2 scripts and changes `nlu.py` and the unit tests, and `604b1b2` updates the Task 2 write-up, its evidence and logs, and `task2_report.py`. But git records Subhendu De as their author and committer, with no co-author, so they cannot go in Biswarup Nandi's row as his commits.
 2. **Placeholders.** The script's commit or PR links for Tamojit Bose and Debashish Ghosh, every review link and the bracketed descriptions of each change are still to fill in; none of them exists in the repository yet (previous section).
 3. **Biswarup Nandi's review.** His last part is headed "Explain a technical problem and review" but has no review line. Table 9.1 has him review member 2, Tamojit Bose, which closes the cycle: Biswarup Nandi reviews Tamojit Bose, who reviews Debashish Ghosh, who reviews Subhendu De, who reviews Biswarup Nandi.
-4. **A name.** The report's first page has "Debasis Ghosh, 2025AA05806"; the script spells the name "Debashish". Use one spelling in the report, the matrix and the video.
-5. **The demo plan.** [`demo_plan.md`](demo_plan.md) says it and the matrix must agree, but its timing table still has the earlier proposal: update it to the script's timing, or say there that the script replaces it.
+4. **The demo plan.** [`demo_plan.md`](demo_plan.md) says it and the matrix must agree, but its timing table still has the earlier proposal: update it to the script's timing, or say there that the script replaces it.
 
 ## What each row needs
 
