@@ -235,7 +235,7 @@ An examiner-style review listed issues SM-01 to SM-24. What was done for each, i
 
 | Issues | What changed | Evidence |
 |---|---|---|
-| SM-10 to SM-13: reply facts and wrong statements | Tool summaries with IDs, fees, cancel-by times, next visits and how to pay; required facts checked in code; four new reply guards; questions code asks; confirmations name the flat and the total | [`docs/task3_tools_react.md`](docs/task3_tools_react.md#known-limits), the final runs above |
+| SM-10 to SM-13: reply facts and wrong statements | Tool summaries with IDs, fees, cancel-by times, next visits and how to pay; required facts checked in code; four new reply guards; questions code asks; confirmations name the flat and the total. SM-13's aims (98% of the facts, 95% of the cases passing every check) are not met, at 171 of 176 and 42 of 46: disclosed in report section 8 | [`docs/task3_tools_react.md`](docs/task3_tools_react.md#known-limits), the final runs above |
 | SM-02: two team members rate the 7(a) sample | A sheet per member (Biswarup Nandi, Subhendu De), each row checked against the final log; their means, agreement, low scores and disagreements are added to the evidence once both are filled in (below) | [`docs/task7_human_ratings/`](docs/task7_human_ratings), [`docs/task7_evidence.md`](docs/task7_evidence.md#7a-response-quality) |
 | SM-19: a full regression on the final code | The 46 core cases under P0 and P1 | `logs/final_p0_runs.jsonl`, `logs/final_p1_runs.jsonl`, [`docs/final_regression.md`](docs/final_regression.md) |
 | SM-14 to SM-16: understanding | Selective step-by-step evaluated offline; 44 unseen labelled turns run with both prompts | [`docs/task2_selective.md`](docs/task2_selective.md), `logs/unseen_nlu_runs.jsonl` |
