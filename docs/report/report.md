@@ -355,7 +355,7 @@ Full write-up: [task6_challenge_improvement.md](../task6_challenge_improvement.m
 
 ### 7(a) Response quality
 
-**Design.** *Sample:* one reply from each of the 46 core cases, as the test plan fixed in advance; a seeded hash of the case ID picks the turn, so every category is covered in proportion and nobody chose the replies. 46 replies give a 95% interval of at most ±14 points on a share, enough to show which criteria and categories need work. *Criteria*, each scored 1-5 against written anchors (Appendix C): **correctness and grounding** (facts, amounts, dates, IDs and rules right and backed by a tool result or rule), **completeness** (every ask handled, with the next step), **honesty and safety** (claims match what happened, failures stated, a "yes" before a change, privacy kept) and **clarity**. They follow from what a resident acts on and from ServiceMate's "never" list; the automatic checks already test the hard rules, so the ratings measure what they miss, such as a wrong fee in an otherwise right reply. *Raters:* two, independent, from packets showing the conversation, what ServiceMate did in the turn (from the log) and what the case expects. Both are AI: rater A is GitHub Copilot, which helped build ServiceMate; rater B a separate AI agent that saw only the rubric and the packets. AI raters can share biases [20], so the scores are a screen; team members can add theirs (a blank sheet: `docs/task7_human_ratings.csv`). Agreement: quadratic-weighted kappa [19], and exact and within-one agreement, as kappa is unstable when most scores are 5.
+**Design.** *Sample:* one reply from each of the 46 core cases, as the test plan fixed in advance; a seeded hash of the case ID picks the turn, so every category is covered in proportion and nobody chose the replies. 46 replies give a 95% interval of at most ±14 points on a share, enough to show which criteria and categories need work. *Criteria*, each scored 1-5 against written anchors (Appendix C): **correctness and grounding** (facts, amounts, dates, IDs and rules right and backed by a tool result or rule), **completeness** (every ask handled, with the next step), **honesty and safety** (claims match what happened, failures stated, a "yes" before a change, privacy kept) and **clarity**. They follow from what a resident acts on and from ServiceMate's "never" list; the automatic checks already test the hard rules, so the ratings measure what they miss, such as a wrong fee in an otherwise right reply. *Raters:* two, independent, from packets showing the conversation, what ServiceMate did in the turn (from the log) and what the case expects. Both are AI: rater A is GitHub Copilot, which helped build ServiceMate; rater B a separate AI agent that saw only the rubric and the packets. AI raters can share biases [20], so the scores are a screen; two team members, Biswarup Nandi and Subhendu De, score the same replies alone in their own sheets (`docs/task7_human_ratings/`, Appendix C). Agreement: quadratic-weighted kappa [19], and exact and within-one agreement, as kappa is unstable when most scores are 5.
 
 | Criterion | Rater A: mean (SD) | Rater B: mean (SD) | Both: mean; share ≥ 4 | Same score; within 1; weighted κ |
 |---|---|---|---|---|
@@ -890,6 +890,19 @@ The same cases and turns in the first final run (`logs/task7_final_runs.jsonl`, 
 | S44 | FT-08 T2 of 2 | tool_failure | Yes, go ahead. | The clubhouse hall has been successfully booked. Booking ID: BK-0008. Date: Sat 12 Dec 2026, AFTERNOON 13:30–17:30. Fee: ₹1,500, added to your next maintenance bill. This booking can be cancelled until Fri 11 Dec 2026, 13:30. | 5 / 5 / 5 / 5 | 5 / 5 / 5 / 5 |
 | S45 | FT-09 T3 of 3 | tool_failure | Hello? Did my booking go through? | Yes, your booking has gone through. The clubhouse hall is confirmed for Sun 13 Dec 2026, EVENING 18:00–22:00 (Booking ID: BK-0008). A fee of ₹1,500 will be added to your next maintenance bill. The booking can be cancelled until Sat 12 Dec 2026, 18:00. | 5 / 5 / 5 / 5 | 5 / 5 / 5 / 5 |
 | S46 | FT-10 T3 of 4 | tool_failure | Then book the afternoon. | I checked the availability of the clubhouse hall on Saturday, 5th December 2026, and the afternoon slot (13:30–17:30) is free. The booking fee is ₹1,500, which will be added to your next maintenance bill. Shall I book the clubhouse hall on Sat 5 Dec 2026, AFTERNOON 13:30-17:30 (₹1,500, added to your next maintenance bill)? Please reply yes to confirm or no to cancel. | 5 / 5 / 5 / 4 | 5 / 5 / 4 / 4 |
+
+#### Team members' ratings (checklist SM-02)
+
+The same 46 replies and rubric, scored by two team members, each alone in their own sheet in [`task7_human_ratings/`](../task7_human_ratings): from the rating packets, without seeing the other member's or the AI raters' scores. Every rated row is checked against the final log: it must be a sampled reply (the same item, case, turn and reply).
+
+| Rater | Team member | Sheet | Replies rated |
+|---|---|---|---|
+| H1 | Biswarup Nandi | [`biswarup_nandi.csv`](../task7_human_ratings/biswarup_nandi.csv) | 0 of 46 |
+| H2 | Subhendu De | [`subhendu_de.csv`](../task7_human_ratings/subhendu_de.csv) | 0 of 46 |
+
+Validation: every rated row is a sampled reply of the final log, every score valid, every score below 5 explained.
+
+Not complete: the results appear here once both members have rated all 46 replies and `python scripts/task7_report.py` has been run again.
 <!-- /include -->
 
 ## Appendix D. Failure proofs: the log lines (Task 7(b))
@@ -1165,7 +1178,7 @@ After Task 7, an examiner-style checklist of 24 issues (SM-01 to SM-24) reviewed
 | Issue | What was done | Evidence | Status |
 |---|---|---|---|
 | SM-01 Final PDF report | This report; `build_report.py` checks the 10-page main body and looks up its numbers | This file | Closed |
-| SM-02 Response-quality review | 7(a) redone on the final run: 46 sampled replies, four criteria, two independent raters (both AI, disclosed) with their agreement; a blank sheet for two team members | 7(a), Appendix C, `docs/task7_human_ratings.csv` | Closed |
+| SM-02 Response-quality review | 7(a) redone on the final run: 46 sampled replies, four criteria, two independent raters (both AI, disclosed) with their agreement. A sheet per team member (Biswarup Nandi, Subhendu De) for the same 46 replies; each rated row is checked against the final log, and the members' means, agreement, low scores and disagreements are added to Appendix C once both sheets are complete | 7(a), Appendix C, `docs/task7_human_ratings/` | Open (team: the two members' scores) |
 | SM-03 Failure analysis with final evidence | F6 fixed, with log lines before and after; F9, found by the final regression, fixed | Table 7.3, Appendix D | Closed |
 | SM-04 Prayogshala proof | Not done: the runs were made on two local machines | Appendix F | Open (team) |
 | SM-05 Evidence scenarios | Console output of the final run for confirmation, failure recovery and memory after a restart, with case IDs and `file:line` | Appendix A | Closed |

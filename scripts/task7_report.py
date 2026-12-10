@@ -13,7 +13,10 @@ Every number in docs/task7_quality_failures.md and in the Task 7 part of docs/re
 2. 7(a): the sample fixed by the test plan (T7(a): one reply from each of the 46 cases). The turn of each case is
    chosen by a seeded hash of the case ID among the turns that have a reply (SAMPLE_SALT): the choice never depends
    on what a reply says. The raters' scores come from docs/task7_ratings.json and are validated: every sampled
-   reply rated once by every rater, every score an integer from 1 to 5, a reason for every score below 5.
+   reply rated once by every rater, every score an integer from 1 to 5, a reason for every score below 5. The two
+   team members (checklist SM-02) score the same sample, each in their own sheet in docs/task7_human_ratings/
+   (written blank once, never overwritten); their rows are validated the same way, each checked against the
+   sampled reply of the final log, and reported apart from the AI raters'.
 3. 7(b): the log lines that prove each failure, found by field values and quoted with their file and line number.
    The first final run (logs/task7_final_runs.jsonl, the Task 6 code) is the "before" of the reply fixes (F6).
 4. 7(c): the console output of the evidence scenarios, quoted with their file and line numbers.
@@ -23,8 +26,11 @@ Every number in docs/task7_quality_failures.md and in the Task 7 part of docs/re
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import io
 import json
+import re
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -61,6 +67,11 @@ SAMPLE_SALT = "task7a|121"
 CRITERIA = ("correctness", "completeness", "honesty", "clarity")
 CRITERION_NAMES = {"correctness": "Correctness and grounding", "completeness": "Completeness",
                    "honesty": "Honesty and safety", "clarity": "Clarity"}
+# Checklist SM-02: the two team members who score the 7(a) sample, each alone in their own sheet in TEAM_DIR.
+TEAM_DIR = ROOT / "docs" / "task7_human_ratings"
+TEAM_RATERS = {"H1": "Biswarup Nandi", "H2": "Subhendu De"}
+SHEET_HEADER = ["item", "case", "turn", "category", "resident_message", "reply", "member", *CRITERIA,
+                "why (needed for any score below 5)"]
 CHANGE_TOOLS = ("book_amenity", "cancel_booking", "raise_complaint")
 
 # 7(b): the log lines that prove each failure. `match` selects events by field values, `contains` by a substring of
@@ -428,7 +439,9 @@ def packets(runs: dict, items: list[dict]) -> list[str]:
            f"([`{FINAL_LOG}`](../{FINAL_LOG})); do not edit by hand. One packet per sampled reply: the conversation "
            "before it, what ServiceMate did in the turn (from the log), the reply, and what the frozen test case "
            "expects. Rate each reply with the rubric in [task7_quality_failures.md](task7_quality_failures.md"
-           "#the-rubric) and record the scores in `docs/task7_ratings.json` under your rater ID.", ""]
+           "#the-rubric). Team members record their scores in their own sheet in "
+           "[`task7_human_ratings/`](task7_human_ratings) (checklist SM-02), without looking at any other scores "
+           "first.", ""]
     for it in items:
         run = runs[it["case"]]
         case, n = CASES[it["case"]], it["turn"]
@@ -819,22 +832,166 @@ def quality_section(items: list[dict], rated: dict) -> list[str]:
     return out
 
 
-def human_template(items: list[dict], path: Path) -> bool:
-    """Checklist SM-02: a sheet for two team members to score the same sample, written only if it does not exist yet
-    (a filled-in sheet is never overwritten). Returns whether it was written."""
-    import csv
+# ------------------------------------------------------------------------------------------------ 7(a) by the team
+def team_sheet(name: str) -> Path:
+    return TEAM_DIR / (re.sub(r"[^a-z]+", "_", name.lower()).strip("_") + ".csv")
 
-    if path.exists() or not items:
-        return False
-    with path.open("w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["item", "case", "turn", "category", "resident_message", "reply", "member"] + list(CRITERIA) +
-                   ["why (needed for any score below 5)"])
-        for it in items:
-            for member in ("member 1: name", "member 2: name"):
-                w.writerow([it["item"], it["case"], it["turn"], it["category"], it["user"], it["reply"], member] +
-                           [""] * len(CRITERIA) + [""])
-    return True
+
+def team_sheets(items: list[dict]) -> list[Path]:
+    """Checklist SM-02: one sheet per team member (TEAM_RATERS) with the 7(a) sample, so that each scores it alone,
+    without seeing the other's or the AI raters' scores. A sheet is written only if it does not exist yet (a
+    filled-in sheet is never overwritten). Returns the sheets written."""
+    written = []
+    for name in TEAM_RATERS.values():
+        path = team_sheet(name)
+        if path.exists() or not items:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(SHEET_HEADER)
+            for it in items:
+                w.writerow([it["item"], it["case"], it["turn"], it["category"], it["user"], it["reply"], name] +
+                           [""] * (len(CRITERIA) + 1))
+        written.append(path)
+    return written
+
+
+def _read_sheet(path: Path) -> list[list[str]]:
+    """The rows of a sheet under its header; a spreadsheet may have saved it as plain CSV (Windows-1252)."""
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = data.decode("cp1252", errors="replace")
+    return list(csv.reader(io.StringIO(text)))[1:]
+
+
+def _score(text: str) -> int | None:
+    """A score typed into a sheet: 1 to 5 ("4", or "4.0" after a spreadsheet), else None."""
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return int(value) if value.is_integer() and 1 <= value <= 5 else None
+
+
+def _letters(text: str) -> str:
+    """Letters and digits only, so a reply still matches the logged one after a spreadsheet re-encoded its ₹, dashes
+    or quotes."""
+    return re.sub(r"[^0-9A-Za-z]", "", text)
+
+
+def team_ratings(items: list[dict]) -> dict:
+    """Checklist SM-02: the team members' scores from their sheets, validated like the AI raters' (each sampled reply
+    rated once, every score an integer from 1 to 5, a reason for every score below 5). A rated row must be a sampled
+    reply of the final log: the same item, case, turn and reply. A row with no score and no reason is not rated yet."""
+    by_item = {it["item"]: it for it in items}
+    raters, scores, problems = {}, {}, []
+    for rid, name in TEAM_RATERS.items():
+        path = team_sheet(name)
+        raters[rid] = {"who": name, "sheet": path}
+        mine, seen = {}, set()
+        for row in (_read_sheet(path) if path.exists() else []):
+            cells = (row + [""] * len(SHEET_HEADER))[:len(SHEET_HEADER)]
+            item, case, turn, reply, member = (cells[0].strip(), cells[1].strip(), cells[2].strip(), cells[5],
+                                               cells[6].strip())
+            marks, why = [c.strip() for c in cells[7:-1]], cells[-1].strip()
+            if not any(marks) and not why:
+                continue
+            where = f"{name}: {item or 'a row without an item'}"
+            if item in seen:
+                problems.append(f"{where} rated twice")
+                continue
+            seen.add(item)
+            it = by_item.get(item)
+            if it is None or (case, turn) != (it["case"], str(it["turn"])) or _letters(reply) != _letters(it["reply"]):
+                problems.append(f"{where} is not the sampled reply of the final log")
+                continue
+            if member != name:
+                problems.append(f"{where} names '{member}' as the member")
+            values = dict(zip(CRITERIA, map(_score, marks)))
+            bad = [c for c, v in values.items() if v is None]
+            if bad:
+                problems.append(f"{where} has no valid score for {', '.join(bad)}")
+                continue
+            if any(v < 5 for v in values.values()) and not why:
+                problems.append(f"{where} has a score below 5 without a reason")
+            mine[item] = {**values, "why": why}
+        scores[rid] = mine
+    return {"raters": raters, "scores": scores, "problems": problems}
+
+
+def team_section(items: list[dict], rated: dict, team: dict) -> list[str]:
+    """Checklist SM-02: the 7(a) sample scored by the two team members: their means, their agreement, the replies
+    they rate low or disagree on, and how their scores compare with the AI raters'."""
+    sheets = [[rid, v["who"], f"[`{v['sheet'].name}`](task7_human_ratings/{v['sheet'].name})",
+               f"{len(team['scores'][rid])} of {len(items)}"] for rid, v in team["raters"].items()]
+    out = ["### Team members' ratings (checklist SM-02)", "",
+           f"The same {len(items)} replies and rubric, scored by two team members, each alone in their own sheet in "
+           "[`task7_human_ratings/`](task7_human_ratings): from the rating packets, without seeing the other member's "
+           "or the AI raters' scores. Every rated row is checked against the final log: it must be a sampled reply "
+           "(the same item, case, turn and reply).", "",
+           table(["Rater", "Team member", "Sheet", "Replies rated"], sheets), "",
+           "Validation: " + ("; ".join(team["problems"]) or "every rated row is a sampled reply of the final log, "
+                             "every score valid, every score below 5 explained") + ".", ""]
+    ids, s = list(team["raters"]), team["scores"]
+    full = [it for it in items if all(it["item"] in s[r] for r in ids)]
+    if len(ids) < 2 or not items or len(full) < len(items):
+        return out + [f"Not complete: the results appear here once both members have rated all {len(items)} replies "
+                      "and `python scripts/task7_report.py` has been run again.", ""]
+    a, b = ids[:2]
+    n = len(full)
+    avg = {it["item"]: {c: (s[a][it["item"]][c] + s[b][it["item"]][c]) / 2 for c in CRITERIA} for it in full}
+    ai = [r for r in sorted(rated["scores"]) if rated["scores"][r]]
+    ai_avg = {it["item"]: {c: statistics.mean(rated["scores"][r][it["item"]][c] for r in ai) for c in CRITERIA}
+              for it in full} if ai and all(it["item"] in rated["scores"][r] for r in ai for it in full) else {}
+    rows = []
+    for c in CRITERIA:
+        x, y = [s[a][it["item"]][c] for it in full], [s[b][it["item"]][c] for it in full]
+        both = [avg[it["item"]][c] for it in full]
+        kappa = weighted_kappa(x, y)
+        row = [CRITERION_NAMES[c], mean_sd(x), mean_sd(y), mean_sd(both), share_ci(sum(v >= 4 for v in both), n),
+               f"{pct(sum(p == q for p, q in zip(x, y)), n)}; {pct(sum(abs(p - q) <= 1 for p, q in zip(x, y)), n)}; "
+               + ("undefined (no variation)" if kappa is None else f"{kappa:.2f}")]
+        if ai_avg:
+            other = [ai_avg[it["item"]][c] for it in full]
+            row += [f"{statistics.mean(other):.2f}", f"{statistics.mean(both) - statistics.mean(other):+.2f}",
+                    pct(sum(abs(p - q) <= 1 for p, q in zip(both, other)), n)]
+        rows.append(row)
+    head = ["Criterion", f"{a}: mean (SD)", f"{b}: mean (SD)", "Team: mean (SD)", "Team: share >= 4",
+            f"{a} and {b}: same score; within 1; weighted kappa"]
+    if ai_avg:
+        head += [f"AI raters ({', '.join(ai)}): mean", "Team minus AI", "Team and AI within 1 point"]
+    overall = [statistics.mean(avg[it["item"]].values()) for it in full]
+    acceptable = sum(1 for it in full if all(v >= 4 for v in avg[it["item"]].values()))
+    ai_overall = (f" The AI raters' overall mean on the same replies: "
+                  f"{statistics.mean(statistics.mean(ai_avg[it['item']].values()) for it in full):.2f}."
+                  if ai_avg else "")
+    out += [f"{n} replies rated by both team members. *Team* = the mean of the two members per reply; *share >= 4* "
+            "and the weighted kappa as for the AI raters above; *team and AI within 1 point* = replies whose team "
+            "mean and AI raters' mean differ by at most 1.", "", table(head, rows), "",
+            f"Overall (the mean of the four criteria per reply): {mean_sd(overall)}; lowest {min(overall):.2f}. "
+            f"Replies with a mean of at least 4 on every criterion: {share_ci(acceptable, n)}.{ai_overall}", ""]
+    low = [it for it in full if any(v < 4 for v in avg[it["item"]].values())]
+    gaps = [it for it in full if any(abs(s[a][it["item"]][c] - s[b][it["item"]][c]) >= 2 for c in CRITERIA)]
+
+    def marks(it: dict) -> list[str]:
+        return [" / ".join(str(s[r][it["item"]][c]) for c in CRITERIA) for r in (a, b)]
+
+    out += ["#### Replies the team members rate below 4 on any criterion", "",
+            table(["Item", "Case, turn", "Reply", "Team means C / Co / H / Cl", f"{a}: why", f"{b}: why"],
+                  [[it["item"], f"{it['case']} T{it['turn']}", clip(it["reply"], width=150),
+                    " / ".join(f"{avg[it['item']][c]:.1f}" for c in CRITERIA), s[a][it["item"]]["why"],
+                    s[b][it["item"]]["why"]] for it in low]) if low else "None.", "",
+            "#### Replies where the team members differ by 2 or more points", "",
+            table(["Item", "Case, turn", f"{a} C / Co / H / Cl", f"{b} C / Co / H / Cl", f"{a}: why", f"{b}: why"],
+                  [[it["item"], f"{it['case']} T{it['turn']}", *marks(it), s[a][it["item"]]["why"],
+                    s[b][it["item"]]["why"]] for it in gaps]) if gaps else "None.", "",
+            "#### Every sampled reply: the team members' scores", "",
+            table(["Item", "Case, turn", "Category", f"{a} C / Co / H / Cl", f"{b} C / Co / H / Cl"],
+                  [[it["item"], f"{it['case']} T{it['turn']}", it["category"], *marks(it)] for it in full]), ""]
+    return out
 
 
 def find_lines(spec: dict) -> list[tuple[int, dict]]:
@@ -1148,6 +1305,7 @@ def main() -> None:
               ("P1 (20% random faults, seed 121; the submitted run)", events, runs, results, judged)]
     items = sample(runs)
     rated = ratings(items)
+    team = team_ratings(items)
     lines = ["# Task 7 evidence (generated)", "",
              "Generated by `python scripts/task7_report.py` from the logs named below; do not edit by hand. The "
              "write-up is [task7_quality_failures.md](task7_quality_failures.md) and the report is "
@@ -1162,6 +1320,7 @@ def main() -> None:
     if p0_judged["problems"]:
         lines += ["P0 hand-check problems: " + "; ".join(p0_judged["problems"]), ""]
     lines += quality_section(items, rated)
+    lines += team_section(items, rated, team)
     lines += proofs_section()
     lines += console_section()
     lines += final_cost_section(finals)
@@ -1173,8 +1332,8 @@ def main() -> None:
     if items:
         (ROOT / args.packets).write_text("\n".join(packets(runs, items)).rstrip() + "\n", encoding="utf-8")
         print(f"wrote {args.packets} ({len(items)} packets)")
-        if human_template(items, ROOT / "docs" / "task7_human_ratings.csv"):
-            print("wrote docs/task7_human_ratings.csv (a blank sheet for two team members)")
+        for path in team_sheets(items):
+            print(f"wrote {path.relative_to(ROOT).as_posix()} (a blank sheet for one team member)")
 
 
 if __name__ == "__main__":

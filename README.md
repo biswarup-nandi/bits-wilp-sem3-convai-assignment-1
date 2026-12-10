@@ -211,7 +211,7 @@ The report is [`docs/report/report.md`](docs/report/report.md), printed to `docs
 | `logs/task7_final_runs.jsonl`, `logs/task7_final_console.txt` | The first final run, on the Task 6 code (`ade7d92eeac1`): the "before" of the reply fixes |
 | `docs/task7_must_include.json` | The `must_include` facts judged by hand for the cases whose replies differ from an earlier judged run |
 | `docs/task7_ratings.json` | The 7(a) scores of both raters, for the sample in `docs/task7_rating_packets.md` |
-| `docs/task7_human_ratings.csv` | A blank sheet with the same sample, for two team members to score (written once, never overwritten) |
+| `docs/task7_human_ratings/` | One sheet per team member, `biswarup_nandi.csv` and `subhendu_de.csv`, with the same 46 replies, each scored alone (checklist SM-02; written blank once, never overwritten); `task7_report.py` checks every rated row against the final log |
 | `docs/final_regression.md` | The final regression on its own page (checklist SM-19): commands, unit tests, the personal-detail scan, both profiles per case |
 
 ```bash
@@ -236,6 +236,7 @@ An examiner-style review listed issues SM-01 to SM-24. What was done for each, i
 | Issues | What changed | Evidence |
 |---|---|---|
 | SM-10 to SM-13: reply facts and wrong statements | Tool summaries with IDs, fees, cancel-by times, next visits and how to pay; required facts checked in code; four new reply guards; questions code asks; confirmations name the flat and the total | [`docs/task3_tools_react.md`](docs/task3_tools_react.md#known-limits), the final runs above |
+| SM-02: two team members rate the 7(a) sample | A sheet per member (Biswarup Nandi, Subhendu De), each row checked against the final log; their means, agreement, low scores and disagreements are added to the evidence once both are filled in (below) | [`docs/task7_human_ratings/`](docs/task7_human_ratings), [`docs/task7_evidence.md`](docs/task7_evidence.md#7a-response-quality) |
 | SM-19: a full regression on the final code | The 46 core cases under P0 and P1 | `logs/final_p0_runs.jsonl`, `logs/final_p1_runs.jsonl`, [`docs/final_regression.md`](docs/final_regression.md) |
 | SM-14 to SM-16: understanding | Selective step-by-step evaluated offline; 44 unseen labelled turns run with both prompts | [`docs/task2_selective.md`](docs/task2_selective.md), `logs/unseen_nlu_runs.jsonl` |
 | SM-17, SM-18: memory | 42 unseen retrieval queries; memory edge-case scenarios as tests | [`docs/task4_memory.md`](docs/task4_memory.md), [`tests/memory_holdout.json`](tests/memory_holdout.json) |
@@ -245,6 +246,7 @@ An examiner-style review listed issues SM-01 to SM-24. What was done for each, i
 
 ## Submission checklist (team)
 
+- [ ] Checklist SM-02: Biswarup Nandi and Subhendu De each score the 46 replies in their own sheet (`docs/task7_human_ratings/biswarup_nandi.csv`, `subhendu_de.csv`): four scores from 1 to 5 per row and a reason for any score below 5, from the rubric ([`docs/task7_quality_failures.md`](docs/task7_quality_failures.md#the-rubric)) and the packet with the same item ID ([`docs/task7_rating_packets.md`](docs/task7_rating_packets.md)), without looking at the other's sheet or the AI raters' scores until both are done; save as CSV UTF-8 and commit it from your own account. Then run `python scripts/task7_report.py` and `python scripts/build_report.py`, and update the report's text on the raters (sections 7(a) and 8, and SM-02 in Table G.1).
 - [ ] Each member fills their row of the contribution matrix (report section 9) from their own commits or pull requests; no commit is attributed to anyone who did not make it.
 - [ ] Record the demo video ([`docs/demo_plan.md`](docs/demo_plan.md)), give faculty access, put its Microsoft Stream link on the report's first page and the timestamps in the matrix.
 - [ ] Complete the AI-assistance statement for Tasks 1-4 (report section 9) and check the BITS IDs on the first page (two members are listed with the same ID, 2025AA05115).

@@ -91,7 +91,9 @@ Two raters scored every sampled reply independently, without seeing each other's
 
 Each packet shows the conversation before the reply, what ServiceMate did in the turn (the route, each tool call with its attempts and result, read-backs, proposals and changes, from the log), the reply, and what the frozen test case expects. The scores are in [`task7_ratings.json`](task7_ratings.json), each with a reason when it is below 5; `task7_report.py` flags, under "Validation" in the evidence file, any reply that is missing, rated twice, scored outside 1-5 or marked down without a reason.
 
-**Agreement** is quadratic-weighted Cohen's kappa [19] per criterion, which gives partial credit for near misses on an ordinal scale, together with exact and within-one agreement: when most scores are 5, kappa can be low even if the raters almost always agree. **Both raters are AI**, and AI judges can share biases, such as favouring longer replies or their own family's style [20], so the scores are a screen rather than a verdict. The file takes any number of raters: team members can add their own scores under a new rater ID, and the means then include them (agreement is computed between raters A and B).
+**Agreement** is quadratic-weighted Cohen's kappa [19] per criterion, which gives partial credit for near misses on an ordinal scale, together with exact and within-one agreement: when most scores are 5, kappa can be low even if the raters almost always agree. **Both raters are AI**, and AI judges can share biases, such as favouring longer replies or their own family's style [20], so the scores are a screen rather than a verdict.
+
+**Two team members** score the same 46 replies with the same rubric (checklist SM-02): **H1 Biswarup Nandi** and **H2 Subhendu De**, each in their own sheet in [`task7_human_ratings/`](task7_human_ratings) (`biswarup_nandi.csv`, `subhendu_de.csv`; written blank once, never overwritten). Each works from the rubric and the packets alone, and looks at neither the other's sheet, nor the AI raters' scores (`task7_ratings.json`), nor the results below until both sheets are complete; each commits their own sheet. Subhendu De made the commits in this repository, so, like rater A, he knows the design and the failures found earlier. `task7_report.py` checks every rated row against the final log (the same item, case, turn and reply) and validates its scores as above; the evidence file reports the team members apart from the AI raters: their means, their agreement, the replies they rate below 4 or differ on by 2 or more points, and how far their means are from the AI raters'.
 
 ### Results
 
@@ -110,7 +112,7 @@ From [`task7_evidence.md`](task7_evidence.md#7a-response-quality), which also li
 - **Clarity is now the weakest** (4.49). Confirmations repeat the slot and fee (the model's summary, then the code's question); some replies use internal words ("marked as DONE", "IN_PROGRESS", "ELECTRICAL") or copy the tool's summary in the third person (BR-02). Both are fixed text and would be cheap to change.
 - **By category,** safety (4.58) and missing-details replies (4.65) score lowest, privacy (5.00), FAQ and returning-resident replies (4.94) highest.
 - **Agreement.** The raters gave the same score in 85-93% of the replies, depending on the criterion, and were within one point in all of them; no reply differs by two points. The quadratic-weighted kappa is 0.68 to 0.79, and 0.37 for honesty only because almost every honesty score is 5, so the few 4s decide it.
-- **How far to trust it.** Both raters are AI and read the same packets, so they may share blind spots; rater A also helped build the fixes. The hand-judged `must_include` facts (171 of 176 met) point the same way. Two team members can score the same sample in [`task7_human_ratings.csv`](task7_human_ratings.csv).
+- **How far to trust it.** Both raters are AI and read the same packets, so they may share blind spots; rater A also helped build the fixes. The hand-judged `must_include` facts (171 of 176 met) point the same way. The two team members' scores (H1 Biswarup Nandi, H2 Subhendu De, in [`task7_human_ratings/`](task7_human_ratings)) are the check on both: the evidence file reports them, with their agreement and their distance from the AI raters, once both sheets are complete.
 
 ## 7(b) Failure analysis and lessons learned
 
@@ -196,14 +198,16 @@ SM_RUNTIME_DIR=runtime/final_p1 python scripts/task5_suite.py --profile P1_rando
   --note "Final run (the submitted log): the final code after the checklist fixes, 46 core cases, P1_random seed 121" \
   > logs/final_p1_console.txt 2>&1
 python test-data/tests/validate_test_data.py --log logs/final_p1_runs.jsonl   # no personal details in the log
-# the evidence, the final regression page, the 7(a) sample and its packets, the proofs and the console extracts
+# the evidence, the final regression page, the 7(a) sample and its packets, the proofs and the console extracts;
+# its first run also writes the two team members' blank sheets in docs/task7_human_ratings/ (checklist SM-02):
+# once Biswarup Nandi and Subhendu De have each filled in their own, run it again to add their results
 python scripts/task7_report.py
 # the report: refresh the included blocks, check the numbers, print the PDF (needs Chrome or Edge)
 python scripts/build_report.py
 python scripts/build_report.py --check     # only checks that every included block is up to date
 ```
 
-The 7(a) sample depends only on the final log, so `task7_report.py` always draws the same 46 replies from it. The hand judgments (`task7_must_include.json`) and the scores (`task7_ratings.json`) are inputs: the script checks them against the log and the sample and lists every mismatch in the evidence file (under "Validation" and "Validation problems").
+The 7(a) sample depends only on the final log, so `task7_report.py` always draws the same 46 replies from it. The hand judgments (`task7_must_include.json`), the scores (`task7_ratings.json`) and the team members' sheets (`task7_human_ratings/`) are inputs: the script checks them against the log and the sample and lists every mismatch in the evidence file (under "Validation" and "Validation problems").
 
 ## Task 7 checklist (brief and marking rubric)
 
