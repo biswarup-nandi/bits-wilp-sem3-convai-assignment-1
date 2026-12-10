@@ -49,6 +49,12 @@ def read(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
 
 
+def task2_logs(pattern: str) -> list[Path]:
+    """The Task 2 logs matching a pattern, without the runs of the final, selective understand step made after Task 7
+    (logs/task2_nlu_selective*.jsonl, on a GPU), which docs/task2_selective.md reports."""
+    return [p for p in sorted((ROOT / "logs").glob(pattern)) if not p.name.startswith("task2_nlu_selective")]
+
+
 def fmt(value, digits: int = 3) -> str:
     if value is None:
         return "-"
@@ -100,11 +106,18 @@ class _NullLog:
         pass
 
 
-def _offline_understander():
+def _offline_understander(final: bool = False):
+    """The understand step's code checks without a model: those submitted for Tasks 2 to 7 (task2_checks.py, a frozen
+    copy of servicemate/nlu.py at 6a7a42b), which the Task 2 write-up describes, or with final=True the final checks
+    (servicemate/nlu.py, checklist SM-13 to SM-15)."""
     from servicemate.config import Settings
     from servicemate.context import ContextBuilder
     from servicemate.llm import ScriptedLLM
-    from servicemate.nlu import Understander
+
+    if final:
+        from servicemate.nlu import Understander
+    else:
+        from task2_checks import Understander
 
     settings = Settings()
     rules = json.loads((settings.data_dir / "business_rules.json").read_text(encoding="utf-8"))
@@ -136,21 +149,23 @@ def gold_through_checks(items: dict, understander) -> dict[str, dict]:
     return out
 
 
-def nlu_rows() -> dict[tuple[str, int | None], dict[str, dict]]:
+def nlu_rows(final: bool = False) -> dict[tuple[str, int | None], dict[str, dict]]:
     """(tag, seed) -> item -> latest nlu_eval event. The checked output is recomputed from the logged model replies
-    with the final code checks (Understander.interpret), so every configuration is judged by the same checks even
-    though some runs started before the last checks were added."""
+    with one set of code checks (Understander.interpret), so every configuration is judged by the same checks even
+    though some runs started before the last checks were added: the checks submitted for Tasks 2 to 7, or with
+    final=True the final checks (_offline_understander()). The Task 2 tables use the former and leave out the runs of
+    the final, selective understand step (logs/task2_nlu_selective.jsonl), which docs/task2_selective.md reports."""
     from task2_nlu_eval import checked_label
     from servicemate.event_log import Redactor
     from servicemate.router import route
 
     items = nlu_items()
-    understander = _offline_understander()
+    understander = _offline_understander(final)
     gold = gold_through_checks(items, understander)
     redact = Redactor([r["name"] for r in SEED["residents"]]).obj
     runs: dict[tuple, dict] = defaultdict(dict)
     RECHECKED.clear()
-    for path in sorted((ROOT / "logs").glob("task2_nlu_*.jsonl")):
+    for path in task2_logs("task2_nlu_*.jsonl") if not final else sorted((ROOT / "logs").glob("task2_nlu_*.jsonl")):
         replies: dict[tuple, list[str]] = defaultdict(list)
         for e in read(path):
             key = (e.get("tag"), e.get("item"), e.get("seed"))
@@ -464,7 +479,7 @@ TRIGGERS = {"MD-05:1": ("Clubhouse \"Friday night\": no night slot, so ask which
 def reask_costs() -> dict[tuple[str, str], tuple[int, float]]:
     """(tag, item) -> (prompt + output tokens, latency in s) of the JSON re-ask (second understand call), greedy runs."""
     out = {}
-    for path in sorted((ROOT / "logs").glob("task2_nlu_*.jsonl")):
+    for path in task2_logs("task2_nlu_*.jsonl"):
         for e in read(path):
             if e.get("event") == "llm_call" and e.get("attempt") == 2 and e.get("seed") is None:
                 out[(e.get("tag"), e.get("item"))] = (e["prompt_tokens"] + e["completion_tokens"],
@@ -540,7 +555,7 @@ def greedy_repeats() -> tuple[int, int, str]:
                 live.setdefault(json.dumps(e["prompt"], ensure_ascii=False, sort_keys=True), set()).add(e["output"])
     same = total = 0
     seen = set()
-    for path in sorted((ROOT / "logs").glob("task2_nlu_*.jsonl")):
+    for path in task2_logs("task2_nlu_*.jsonl"):
         for e in read(path):
             if e.get("event") != "llm_call" or e.get("stage") != "understand" or e.get("attempt", 1) != 1 or \
                     e.get("seed") is not None or (e.get("tag"), e.get("item")) in seen:
@@ -923,7 +938,7 @@ def length_section(runs, replays) -> list[str]:
     out = ["### Output length per step (all logged calls) and the max_new_tokens cap", ""]
     lengths, truncated, timing, cut = defaultdict(list), Counter(), [], []
     calls = []
-    for path in [ROOT / s for s in SOURCES] + sorted((ROOT / "logs").glob("task2_*.jsonl")):
+    for path in [ROOT / s for s in SOURCES] + task2_logs("task2_*.jsonl"):
         latest = {}  # a resumed run may repeat the call of a turn that was cut off: keep the last one
         for e in read(path):
             if e.get("event") == "llm_call" and e.get("attempt", 1) == 1:

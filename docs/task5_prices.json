@@ -16,6 +16,11 @@
     "reserved_3_years_total": {"USD": 8388.0, "INR": 779318.595},
     "spot_per_hour": {"USD": 0.149318, "INR": 13.8729, "meter_id": "8da8bfc5-ca84-5ccc-a2c1-3020aaf5eabe"}
   },
+  "gpu": {
+    "name": "BITS Prayogshala GPU lab session (NVIDIA A40, 46 GB)",
+    "why": "The machine the final runs ran on (checklist SM-13 to SM-15, SM-24). Its price is what the lab charged this session: USD 0.91 for 1 h 33 min, read from the lab portal on 10 Dec 2026 (the portal deducts USD every minute while a session runs). An academic lab rate, not a cloud list price; INR at the USD-INR ratio of the Azure list prices above (75.0703 / 0.808)",
+    "per_hour": {"USD": 0.587, "INR": 54.54}
+  },
   "hosted": [
     {
       "model": "gpt-4.1-mini",

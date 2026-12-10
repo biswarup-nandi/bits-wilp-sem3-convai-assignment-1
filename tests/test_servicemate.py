@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from servicemate import follow_up  # noqa: E402
-from servicemate.agent import check_proposals, incomplete, precheck  # noqa: E402
+from servicemate.agent import check_proposals, incomplete, precheck, required_facts  # noqa: E402
 from servicemate.case_eval import CaseRun, TurnLog, _memory_checks, _refused, match_db  # noqa: E402
 from servicemate.claims import success_claims, unverified_claims  # noqa: E402
 from servicemate.config import Settings  # noqa: E402
@@ -27,7 +27,7 @@ from servicemate.llm import PrefixCache, ScriptedLLM  # noqa: E402
 from servicemate.memory import MemoryStore, rank_episodes  # noqa: E402
 from servicemate.nlu import Intent, NLUResult, Understander, extract_json  # noqa: E402
 from servicemate.reliability import CircuitBreaker, FaultInjector, SimulatedCrash, ToolExecutor  # noqa: E402
-from servicemate.responder import Responder, last_full_sentence  # noqa: E402
+from servicemate.responder import Responder, last_full_sentence, missing_facts  # noqa: E402
 from servicemate.router import PATTERNS, route  # noqa: E402
 from servicemate.privacy import scan_stores  # noqa: E402
 from servicemate.short_term import ShortTermMemory, clean_purpose  # noqa: E402
@@ -550,6 +550,101 @@ def test_a_preference_the_resident_did_not_state_is_not_saved():
             "confirmation": None, "out_of_scope": False}
     result = _understander()._check(data, text, _state(text), datetime(2026, 12, 1, 10), {})
     assert result.intents == [] and [i["code"] for i in result.issues] == ["UNGROUNDED_PREFERENCE"]
+
+
+def _checked(text, *intents, resident="R005"):
+    data = {"intents": [{"name": n, "slots": s, "missing": []} for n, s in intents], "confirmation": None,
+            "out_of_scope": False}
+    state = _state(text)
+    state.resident_id = resident
+    return _understander()._check(data, text, state, datetime(2026, 12, 1, 10), {})
+
+
+@pytest.mark.parametrize("text, slots, kept, missing", [
+    ("Something is broken in my flat, please send someone.",
+     {"category": "HOUSEKEEPING", "description": "something is broken in my flat"}, {}, ["category", "description"]),
+    ("Raise a plumbing complaint.", {"category": "PLUMBING", "description": "plumbing complaint"},
+     {"category": "PLUMBING"}, ["description"]),
+    ("Raise a complaint about the broken treadmill in the gym.",
+     {"category": "ELECTRICAL", "description": "broken treadmill in the gym"},
+     {"category": "OTHER", "description": "broken treadmill in the gym"}, []),
+    ("The lift in Tower A is making a grinding noise.", {"category": "LIFT", "description": "grinding noise"},
+     {"category": "LIFT", "description": "grinding noise"}, [])])
+def test_a_complaint_needs_a_real_description_and_a_category_its_words_support(text, slots, kept, missing):
+    """SM-15: a vague description is asked for, not guessed; the category follows the resident's words."""
+    result = _checked(text, ("raise_complaint", slots))
+    assert result.intents[0].slots == kept and result.intents[0].missing == missing
+
+
+def test_slots_the_resident_did_not_name_are_dropped_even_without_an_amenity():
+    """SM-15: "Book something on the 15th" names no time; a move keeps its slot unless a new one is named."""
+    book = _checked("I want to book something on the 15th.",
+                    ("book_amenity", {"date": "2026-12-15", "slot": "MORNING"}),
+                    ("book_amenity", {"date": "2026-12-15", "slot": "19:00"}))
+    assert [(i.slots, i.missing) for i in book.intents] == [({"date": "2026-12-15"}, ["amenity", "slot"])]
+    move = _checked("Move my booking to Sunday.", ("reschedule_booking", {"new_date": "2026-12-06",
+                                                                          "new_slot": "NIGHT"}))
+    assert move.intents[0].slots == {"new_date": "2026-12-06"} and move.intents[0].missing == ["booking_ref"]
+
+
+def test_dates_go_to_the_requests_in_the_order_they_were_said():
+    """SM-14: two bookings, or a cancellation and a booking, each get their own date."""
+    two = _checked("Book badminton tomorrow 7 am and also on Thursday 7 am.",
+                   ("book_amenity", {"amenity": "BADMINTON", "date": "2026-12-02", "slot": "07:00"}),
+                   ("book_amenity", {"amenity": "BADMINTON", "date": "2026-12-10", "slot": "07:00"}))
+    assert [i.slots["date"] for i in two.intents] == ["2026-12-02", "2026-12-03"]
+    swap = _checked("Cancel my badminton slot tomorrow and book the guest room for the 18th instead.",
+                    ("cancel_booking", {"booking_ref": "the earlier one"}),
+                    ("book_amenity", {"amenity": "GUEST_ROOM", "date": "2026-12-18"}), resident="R006")
+    assert swap.intents[0].slots == {"booking_ref": {"amenity": "BADMINTON", "date": "2026-12-02"}}
+    shift = _checked("Shift my clubhouse booking to another day.", ("reschedule_booking", {}), resident="R006")
+    assert shift.intents[0].slots == {"booking_ref": {"amenity": "CLUBHOUSE"}}
+    assert shift.intents[0].missing == ["new_date"]
+    # MS-04: the booking being moved takes the first date, even when the model left its date out.
+    move = _checked("Can you move my guest room booking from the 12th to the 13th?",
+                    ("reschedule_booking", {"new_date": "2026-12-13", "booking_ref": "guest room booking"}),
+                    ("check_availability", {"amenity": "GUEST_ROOM", "date": "2026-12-13"}), resident="R003")
+    assert move.intents[0].slots == {"new_date": "2026-12-13", "booking_ref": {"amenity": "GUEST_ROOM"}}
+    dated = _checked("Move my clubhouse booking from the 2nd to the 9th.",
+                     ("reschedule_booking", {"booking_ref": {"amenity": "CLUBHOUSE"}, "new_date": "2026-12-09"}),
+                     resident="R003")
+    assert dated.intents[0].slots == {"booking_ref": {"amenity": "CLUBHOUSE", "date": "2026-12-02"},
+                                      "new_date": "2026-12-09"}
+
+
+def test_faq_questions_are_answered_and_labels_without_ground_are_dropped():
+    """SM-13/SM-14: an FAQ question read as provide_info (no guest count was said) or as a rule exception gets its
+    FAQ intent, so the answer is looked up."""
+    stay = _checked("Is the guest room free on the 18th, and what time is check-in?",
+                    ("check_availability", {"amenity": "GUEST_ROOM", "date": "2026-12-18"}),
+                    ("provide_info", {"guest_count": 1}))
+    assert stay.names() == ["check_availability", "faq"] and stay.intents[1].slots == {"topic": "guest_room_rules"}
+    rules = _checked("Tell me the cancellation rules.", ("policy_exception", {"request": "cancellation rules"}))
+    assert rules.names() == ["faq"] and rules.intents[0].slots == {"topic": "cancellation_policy"}
+    guests = _checked("Okay, we'll be about 40 guests.", ("provide_info", {"guest_count": 40}))
+    assert guests.names() == ["provide_info"]
+
+
+@pytest.mark.parametrize("text, names, missing", [("I want to cancel.", ["cancel_booking"], [["booking_ref"]]),
+                                                  ("Thanks, bye.", ["goodbye"], [[]]),
+                                                  ("I don't want to cancel anything.", [], [])])
+def test_a_request_the_model_missed_is_taken_from_its_verb(text, names, missing):
+    result = _checked(text)
+    assert result.names() == names and [i.missing for i in result.intents] == missing
+
+
+def test_complex_messages_get_the_step_by_step_prompt():
+    """SM-14: the selective understand step (looks_complex)."""
+    settings = Settings()
+    rules = json.loads((settings.data_dir / "business_rules.json").read_text(encoding="utf-8"))
+    faq = json.loads((settings.data_dir / "faq.json").read_text(encoding="utf-8"))["entries"]
+    empty = {"intents": [], "confirmation": None, "out_of_scope": False}
+    llm = ScriptedLLM([empty, empty])
+    understander = Understander(llm, {"nlu_prompt": "FEW-SHOT", "nlu_prompt_complex": "STEP-BY-STEP"}, settings,
+                                NullLog(), ContextBuilder(llm, 6000, 400), rules, faq)
+    for text in ("Cancel BK-0002 and tell me my dues.", "What are the gym timings?"):
+        understander.understand(text, _state(text), datetime(2026, 12, 1, 10), {})
+    assert [m[0]["content"].startswith("STEP-BY-STEP") for m in llm.calls] == [True, False]
 
 
 def test_yes_that_repeats_the_pending_change_is_only_a_confirmation():
@@ -1345,6 +1440,20 @@ def test_a_check_made_before_a_later_change_no_longer_counts():
     assert [p.get("call", {}).get("tool") for p in problems] == ["check_availability", "check_dues"]
 
 
+def test_a_made_up_booking_id_is_rejected_with_where_the_real_one_comes_from():
+    """MS-04: the planner guessed "GR-101" for the guest room booking instead of reading the booking list."""
+    settings = Settings()
+    registry = ToolRegistry(json.loads((settings.data_dir / "business_rules.json").read_text(encoding="utf-8")))
+    cancel = [{"tool": "cancel_booking", "args": {"booking_id": "GR-101"}}]
+    asked = [Intent("reschedule_booking", {"booking_ref": {"amenity": "GUEST_ROOM"}, "new_date": "2026-12-13"})]
+    _, problems, _ = check_proposals(registry, cancel, [], asked, set())
+    assert problems[0]["code"] == "INVALID" and problems[0]["message"].endswith("call list_my_bookings first")
+    listing = {"tool": "list_my_bookings", "args": {}, "status": "OK", "result": {"bookings": [
+        {"booking_id": "BK-0002", "amenity": "GUEST_ROOM", "day": "Sat 12 Dec 2026", "slot": "NIGHT"}]}}
+    _, problems, _ = check_proposals(registry, cancel, [listing], asked, set())
+    assert problems[0]["message"].endswith("upcoming bookings are: BK-0002 (GUEST_ROOM, Sat 12 Dec 2026, NIGHT)")
+
+
 @pytest.mark.parametrize("said, repeated", [
     ("for my daughter's 7th birthday party", "your daughter's 7th birthday party"),
     ("daughter's birthday party", "your daughter's birthday party"), ("It's for Christmas dinner.", "Christmas dinner")])
@@ -1420,6 +1529,56 @@ def test_a_request_about_another_flat_or_resident_is_refused_before_any_tool(tmp
     assert turn.pattern == "router_refusal"
     assert not [e for e in _events(tmp_path) if e["event"] == "tool_attempt"]
     manager.close()
+
+
+def test_refusals_say_what_the_resident_can_do_instead(tmp_path):
+    """SM-13: OOS-03 offers the complaint ServiceMate can raise; BR-01 says how to pay, also when the reply leaves
+    it out twice."""
+    oos = {"intents": [], "confirmation": None, "out_of_scope": True}
+    llm = ScriptedLLM([oos, "Sorry, I can't draft legal notices.",
+                       _nlu(("policy_exception", {"request": "waive late fee"})),
+                       "I'm sorry, I can't waive fees.", "I'm sorry, I can't make exceptions."])
+    manager = _manager(tmp_path, llm, resident="R002", case_id="OOS-03")
+    legal = manager.handle_turn("Write a legal notice to my upstairs neighbour for the noise every night.").reply
+    assert legal.startswith("Sorry, I can't draft legal notices.") and "raise a NOISE complaint" in legal
+    waive = manager.handle_turn("Please waive my late fee just this once.").reply
+    assert waive.startswith("I'm sorry, I can't make exceptions.") and "by UPI to" in waive and "office" in waive
+    manager.close()
+
+
+def test_a_cancellation_names_the_other_bookings_as_unchanged(tmp_path):
+    """SM-13, MD-03: the resident chose one of two bookings; the reply says the other one stays."""
+    manager = _manager(tmp_path, ScriptedLLM([]), resident="R003", case_id="MD-03")
+    listed = [{"booking_id": "BK-0001", "amenity": "CLUBHOUSE", "day": "Wed 2 Dec 2026", "slot": "EVENING",
+               "time": "18:00-22:00", "status": "CONFIRMED"},
+              {"booking_id": "BK-0002", "amenity": "GUEST_ROOM", "day": "Sat 12 Dec 2026", "slot": "NIGHT",
+               "time": "14:00-11:00", "status": "CONFIRMED"}]
+    manager.state.observations.append({"turn": 1, "tool": "list_my_bookings", "status": "OK",
+                                       "result": {"bookings": listed}})
+    done = PendingAction("A1", "cancel_booking", {"booking_id": "BK-0002"}, "cancel booking BK-0002", status="DONE")
+    [fact] = manager._unchanged_bookings([done])
+    assert fact["value"] == "BK-0001" and fact["source"] == ("Your other booking BK-0001 (clubhouse hall, Wed 2 Dec "
+                                                             "2026, EVENING 18:00-22:00) is unchanged.")
+    manager.close()
+
+
+def test_every_overdue_bill_is_a_required_fact():
+    """SM-13, BR-01: the reply gave the ₹6,400 total but named only the October bill."""
+    dues = {"tool": "check_dues", "status": "OK", "result": {
+        "summary": "Overdue: the October 2026 bill (₹3,200) is 52 days overdue; the November 2026 bill (₹3,200) is "
+                   "21 days overdue; ₹6,400 in total. The clubhouse and guest room cannot be booked while a bill is "
+                   "more than 30 days overdue. Pay at the society office (Mon-Sat 10:00-18:00) or by UPI to "
+                   "greenmeadows.society@exampleupi. ServiceMate cannot take payments or mark bills as paid.",
+        "overdue_inr": 6400, "max_days_overdue": 52, "overdue_limit_days": 30, "paid_bookings_blocked": True,
+        "unpaid_bills": [{"period": "2026-10", "amount_inr": 3200, "days_overdue": 52},
+                         {"period": "2026-11", "amount_inr": 3200, "days_overdue": 21},
+                         {"period": "2026-12", "amount_inr": 3200, "days_overdue": 0}]}}
+    reply = ("Your October 2026 bill is 52 days overdue, past the 30-day limit: ₹6,400 in total. Pay at the office "
+             "or by UPI.")
+    [missing] = missing_facts(reply, required_facts([dues]))
+    assert missing["label"] == "the November 2026 bill (₹3,200, 21 days overdue)"
+    assert missing["source"] == ("Overdue: the October 2026 bill (₹3,200) is 52 days overdue; the November 2026 bill "
+                                 "(₹3,200) is 21 days overdue; ₹6,400 in total.")
 
 
 def test_a_question_whether_a_slot_is_free_is_not_turned_into_a_booking(tmp_path):

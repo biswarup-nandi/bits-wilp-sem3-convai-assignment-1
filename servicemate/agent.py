@@ -87,10 +87,10 @@ def findings(results: list[dict]) -> list[str]:
 
 def required_facts(results: list[dict], asked: set[str] | None = None) -> list[dict]:
     """The facts an answer must state, taken by code from tool results that succeeded (SM-13): the IDs of the
-    resident's upcoming bookings and open complaints, amounts, dates and times. Each is {kind, value, label,
-    source}; `source` is the tool's own summary, which the responder adds to a reply that still leaves the fact out
-    after its repair attempt (responder.missing_facts). asked: the intents of the resident's message; a dues check
-    the agent ran only before a booking does not make the next bill a required fact."""
+    resident's upcoming bookings and open complaints, amounts (and each overdue bill), dates and times. Each is
+    {kind, value, label, source}; `source` is the tool's own summary, which the responder adds to a reply that still
+    leaves the fact out after its repair attempt (responder.missing_facts). asked: the intents of the resident's
+    message; a dues check the agent ran only before a booking does not make the next bill a required fact."""
     out = []
 
     def need(kind, value, label, source):
@@ -106,11 +106,24 @@ def required_facts(results: list[dict], asked: set[str] | None = None) -> list[d
             continue
         if r["tool"] == "check_dues":
             if data.get("overdue_inr"):
-                need("amount", data["overdue_inr"], f"₹{data['overdue_inr']:,} overdue in total", summary)
-                need("number", data["max_days_overdue"], f"{data['max_days_overdue']} days overdue", summary)
+                # Each fact's own sentence of the summary is what a reply that still leaves it out gets added (BR-01
+                # got the whole summary appended for one missing fact, repeating what it had said).
+                sentences = re.split(r"(?<=\.)\s+(?=[A-Z])", summary)
+                overdue = next((s for s in sentences if s.startswith("Overdue:")), summary)
+                block = " ".join(s for s in sentences if "cannot be booked" in s or "are blocked only" in s) or summary
+                pay = summary[summary.find("Pay at "):] if "Pay at " in summary else summary
+                need("amount", data["overdue_inr"], f"₹{data['overdue_inr']:,} overdue in total", overdue)
+                need("number", data["max_days_overdue"], f"{data['max_days_overdue']} days overdue", overdue)
                 if data.get("paid_bookings_blocked"):
-                    need("number", data["overdue_limit_days"], f"the {data['overdue_limit_days']}-day limit", summary)
-                need("text", "UPI", "how to pay (the society office or UPI)", summary)
+                    need("number", data["overdue_limit_days"], f"the {data['overdue_limit_days']}-day limit", block)
+                for bill in data.get("unpaid_bills", []):
+                    # Every overdue bill by its month: BR-01 gave the total but named only the October bill.
+                    if bill.get("days_overdue"):
+                        month = datetime.strptime(bill["period"], "%Y-%m").strftime("%B %Y")
+                        need("pattern", rf"\b{month.split()[0]}\b",
+                             f"the {month} bill (₹{bill['amount_inr']:,}, {bill['days_overdue']} days overdue)",
+                             overdue)
+                need("text", "UPI", "how to pay (the society office or UPI)", pay)
             elif asked is None or "check_dues" in asked:
                 due = [u for u in data.get("unpaid_bills", []) if not u.get("days_overdue")]
                 if due:
@@ -456,7 +469,7 @@ def check_proposals(registry, proposals: list, results: list[dict], intents: lis
         try:
             args = registry.validate_args(tool, p.get("args"))
         except ToolError as e:
-            problems.append({"code": "INVALID", "message": f"{tool}: {e.message}"})
+            problems.append({"code": "INVALID", "message": f"{tool}: {e.message}{_id_hint(tool, results)}"})
             entries.append(None)
             continue
         own = precheck(tool, args, results, intents, unavailable)
@@ -472,6 +485,19 @@ def check_proposals(registry, proposals: list, results: list[dict], intents: lis
         if not incomplete(kept, intents):
             return kept, [], [{**entries[i][0], "problems": entries[i][1]} for i in extras]
     return accepted, problems, []
+
+
+def _id_hint(tool: str, results: list[dict]) -> str:
+    """A cancellation with an ID that is not a booking ID (MS-04: the planner made up "GR-101"): where the real one
+    comes from, so the next step can look it up instead of guessing again."""
+    if tool != "cancel_booking":
+        return ""
+    listing = latest(results, "list_my_bookings")
+    if listing is None or listing.get("status") != "OK":
+        return "; a booking's ID comes from the resident's booking list: call list_my_bookings first"
+    found = [f"{b['booking_id']} ({b['amenity']}, {b.get('day')}, {b.get('slot')})"
+             for b in listing["result"].get("bookings", [])]
+    return f"; this resident's upcoming bookings are: {', '.join(found) or 'none'}"
 
 
 def required_checks(problems: list[dict], made: set[str]) -> list[dict]:
@@ -618,7 +644,9 @@ class ReActAgent:
                 step["propose"] = accepted or proposals
                 if problems:
                     blocked += [p for p in problems if p["code"] not in INTERNAL_CODES]
-                    key = json.dumps(step["propose"], sort_keys=True, default=str)
+                    # What the planner proposed, invalid parts included: [book, cancel GR-101] and then [book] are
+                    # two different attempts, not one repeated.
+                    key = json.dumps(proposals, sort_keys=True, default=str)
                     repeats[key] = repeats.get(key, 0) + 1
                     step["observation"] = {"status": "REJECTED", "problems": [p["message"] for p in problems],
                                            "message": "Do not propose this. Fix it, or finish with final answer."}

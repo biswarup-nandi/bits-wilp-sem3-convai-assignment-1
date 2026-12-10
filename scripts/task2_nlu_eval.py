@@ -40,7 +40,7 @@ from servicemate.dates import fmt_day  # noqa: E402
 from servicemate.evaluation import as_label, parse_raw, score_turn  # noqa: E402
 from servicemate.llm import make_llm  # noqa: E402
 from servicemate.memory import FACT_LABELS  # noqa: E402
-from servicemate.nlu import Understander  # noqa: E402
+from servicemate.nlu import Understander, looks_complex  # noqa: E402
 from servicemate.router import SLOT_FILLING_INTENTS  # noqa: E402
 from servicemate.state import AWAITING, ConversationState, PendingAction  # noqa: E402
 
@@ -318,12 +318,18 @@ def build_items(test_cases: dict) -> list[Item]:
 def unseen_items(path: Path) -> list[Item]:
     """Single turns from an items file kept apart from the test plan (checklist SM-16: tests/unseen_nlu_turns.json).
     'pending' are changes waiting for a yes/no, asked with ServiceMate's own confirmation question; 'consent' is a
-    pending question whether to remember a preference, asked in ServiceMate's words."""
+    pending question whether to remember a preference, asked in ServiceMate's words; 'frame' is an open request
+    with details still missing, after the resident's message 'before' and ServiceMate's question 'assistant'."""
     data = json.loads(path.read_text(encoding="utf-8"))
     items = []
     for raw in data["items"]:
         now = datetime.fromisoformat(raw.get("session_start", "2026-12-01T10:00"))
-        history, pending, consent = [], [], None
+        history, pending, consent, frame = [], [], None, None
+        if raw.get("frame"):
+            history += [{"turn": 1, "role": "user", "text": raw["before"]},
+                        {"turn": 1, "role": "assistant", "text": raw["assistant"]}]
+            frame = {"intent": raw["frame"]["intent"], "turn": 1, "missing": list(raw["frame"]["missing"]),
+                     "slots": dict(raw["frame"]["slots"])}
         if raw.get("pending"):
             question = ask(*[(tool, args) for tool, args in raw["pending"]])
             history.append({"turn": 1, "role": "assistant", "text": question["text"]})
@@ -334,7 +340,7 @@ def unseen_items(path: Path) -> list[Item]:
                             f"{FACT_LABELS[key]} is {value}? I'll only save it if you say yes."})
             consent = {"key": key, "value": value, "turn": 1}
         items.append(Item(raw["id"], raw["id"], 2 if history else 1, raw["nlu"]["subset"], raw["resident_id"], now,
-                          raw["user"], _gold_label(raw["nlu"]), history, None, pending, consent))
+                          raw["user"], _gold_label(raw["nlu"]), history, frame, pending, consent))
     return items
 
 
@@ -386,6 +392,9 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="Task 2: score the understand step on the labelled turns")
     parser.add_argument("--prompt", default="prompts/nlu_prompt.md", help="NLU prompt file to evaluate")
+    parser.add_argument("--complex-prompt", default=None,
+                        help="prompt for messages that look complex (checklist SM-14, the live system's selective "
+                             "understand step: prompts/nlu_prompt_complex.md); without it every turn gets --prompt")
     parser.add_argument("--tag", default="", help="name of this configuration in the log")
     parser.add_argument("--log", default="logs/task2_nlu_runs.jsonl")
     parser.add_argument("--temperature", type=float, default=0.0)
@@ -432,12 +441,19 @@ def main() -> None:
     recorder = Recorder(llm)
     log = make_log(settings)
     write_run_header(log, settings, llm, note=f"task2_nlu_eval {tag}")
+    prompts = {"nlu_prompt": prompt}
+    complex_path = (ROOT / args.complex_prompt).resolve() if args.complex_prompt else None
+    if complex_path:
+        prompts["nlu_prompt_complex"] = complex_path.read_text(encoding="utf-8").strip()
     log.write("eval_config", component="scripts.task2_nlu_eval", tag=tag,
               prompt_file=prompt_path.relative_to(ROOT).as_posix(),
               prompt_sha256=hashlib.sha256(prompt_path.read_bytes()).hexdigest(), temperature=args.temperature,
-              max_tokens=settings.max_tokens_nlu, seeds=args.seeds, items=len(items), already_done=len(done))
+              max_tokens=settings.max_tokens_nlu, seeds=args.seeds, items=len(items), already_done=len(done),
+              **({"complex_prompt_file": complex_path.relative_to(ROOT).as_posix(),
+                  "complex_prompt_sha256": hashlib.sha256(complex_path.read_bytes()).hexdigest()}
+                 if complex_path else {}))
     context = ContextBuilder(recorder, settings.context_budget_tokens, settings.reply_reserve_tokens)
-    understander = Understander(recorder, {"nlu_prompt": prompt}, settings, log, context, rules, faq)
+    understander = Understander(recorder, prompts, settings, log, context, rules, faq)
     redact = log.redactor.obj
     print(f"run {log.run_id}: {tag}, {len(items)} turns x {len(seeds)} seed(s) -> {settings.log_path}")
     for seed in seeds:
@@ -463,7 +479,8 @@ def main() -> None:
                       issues=codes, attempts=len(calls), prompt_tokens=sum(c.prompt_tokens for c in calls),
                       completion_tokens=sum(c.completion_tokens for c in calls),
                       latency_ms=round(sum(c.latency_ms for c in calls), 1),
-                      finish_reason=calls[-1].finish_reason, raw_score=raw_score, checked_score=checked_score)
+                      finish_reason=calls[-1].finish_reason, raw_score=raw_score, checked_score=checked_score,
+                      **({"complex": looks_complex(item.text, item.now.date())} if complex_path else {}))
             mark = "ok " if checked_score["turn_correct"] else "ERR"
             print(f"{mark} {tag} seed={seed} {item.item_id:10} [{item.subset}] in={calls[0].prompt_tokens} "
                   f"out={sum(c.completion_tokens for c in calls)} {sum(c.latency_ms for c in calls) / 1000:.1f}s "

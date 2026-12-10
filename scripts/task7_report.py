@@ -59,8 +59,12 @@ PYTEST_XML = "logs/final_pytest.xml"
 JUDGED = ROOT / "docs" / "task7_must_include.json"
 RATINGS = ROOT / "docs" / "task7_ratings.json"
 # Earlier hand judgments of the must_include facts, reused for a case whose replies are byte for byte the same. A run
-# judged as 'same_as' another (Task 5's P1 run) has its own judgments only for its 'judged_cases'.
-REUSED = (("Task 6, FT run", "logs/task6_ft_runs.jsonl", "docs/task6_must_include.json", "ft"),
+# judged as 'same_as' another (Task 5's P1 run) has its own judgments only for its 'judged_cases'. The previous final
+# runs (CPU, the code before the SM-13 to SM-15 changes) keep their judgments under 'previous_p0' and 'previous_final'.
+REUSED = (("the previous final run, P0", "logs/cpu_final_p0_runs.jsonl", "docs/task7_must_include.json", "previous_p0"),
+          ("the previous final run, P1", "logs/cpu_final_p1_runs.jsonl", "docs/task7_must_include.json",
+           "previous_final"),
+          ("Task 6, FT run", "logs/task6_ft_runs.jsonl", "docs/task6_must_include.json", "ft"),
           ("Task 5, E1", "logs/task5_qwen4b_runs.jsonl", "docs/task5_must_include.json", "qwen4b"),
           ("Task 5, P1 run", "logs/task5_p1_runs.jsonl", "docs/task5_must_include.json", "p1"))
 SAMPLE_SALT = "task7a|121"
@@ -74,6 +78,10 @@ TEAM_DIR = ROOT / "docs" / "task7_human_ratings"
 UNSEEN_CASES = ROOT / "tests" / "unseen_cases.json"
 UNSEEN_LOGS = (("P0 (no faults)", "logs/unseen_p0_runs.jsonl", "p0"),
                ("P1 (20% random faults, seed 121)", "logs/unseen_p1_runs.jsonl", "p1"))
+# The same conversations on the code before the SM-13 to SM-15 changes (CPU): their judgments are reused for a
+# conversation whose replies are byte for byte the same.
+PREVIOUS_UNSEEN_LOGS = {"p0": ("logs/cpu_unseen_p0_runs.jsonl", "previous_p0"),
+                        "p1": ("logs/cpu_unseen_p1_runs.jsonl", "previous_p1")}
 UNSEEN_JUDGED = ROOT / "docs" / "unseen_must_include.json"
 TEAM_RATERS = {"H1": "Biswarup Nandi", "H2": "Subhendu De"}
 SHEET_HEADER = ["item", "case", "turn", "category", "resident_message", "reply", "member", *CRITERIA,
@@ -1172,9 +1180,12 @@ def _summary_row(label: str, ids: list[str], results: dict, per_case: dict) -> l
             pct(facts - missed, facts) if facts else "-"]
 
 
-def unseen_judgments(key: str, cases: dict, runs: dict, judged: dict, p0: tuple | None = None) -> tuple[dict, list]:
+def unseen_judgments(key: str, cases: dict, runs: dict, judged: dict, p0: tuple | None = None,
+                     previous: tuple | None = None) -> tuple[dict, list]:
     """The must_include facts of one profile's unseen runs: judged by hand for that profile (UNSEEN_JUDGED), or, for
-    a P1 case whose replies are byte for byte those of P0, the P0 judgment. Returns (per case, problems)."""
+    a P1 case whose replies are byte for byte those of P0, the P0 judgment, or, for a case whose replies are those of
+    the previous run of the same profile (previous: its runs and judgments), that judgment. Returns (per case,
+    problems)."""
     spec = judged.get("runs", {}).get(key, {})
     own, misses = set(spec.get("judged_cases", [])), judged.get("misses", {}).get(key, [])
     per_case, problems = {}, []
@@ -1186,6 +1197,9 @@ def unseen_judgments(key: str, cases: dict, runs: dict, judged: dict, p0: tuple 
             found, source = [m for m in misses if m["case"] == cid], "judged here"
         elif p0 and cid in p0[0] and cid in p0[1] and [t.reply for t in p0[0][cid].turns] == replies:
             found, source = p0[1][cid]["misses"], "same replies as P0"
+        elif previous and cid in previous[0] and cid in previous[1] and \
+                [t.reply for t in previous[0][cid].turns] == replies:
+            found, source = previous[1][cid]["misses"], "same replies as the previous run"
         else:
             problems.append(f"{key} {cid}: not judged (its replies differ from every judged run)")
             continue
@@ -1218,7 +1232,7 @@ def unseen_section(finals: list[tuple]) -> list[str]:
             "like the core cases: `case_eval.evaluate()` (test plan section 6) for every automatic check and the "
             "`must_include` facts by hand ([`unseen_must_include.json`](unseen_must_include.json)); a P1 case whose "
             "replies are byte for byte those of P0 takes the P0 judgment.", ""]
-    rows, profiles, problems, p0 = [], [], [], None
+    rows, profiles, problems, p0, prev_p0 = [], [], [], None, None
     for label, _, _, results, judged_final in finals:
         if results:
             rows.append(_summary_row(f"Core cases, {label}", [c for c in CORE if c in results], results,
@@ -1231,7 +1245,14 @@ def unseen_section(finals: list[tuple]) -> list[str]:
         runs = {cid: r for cid, r in latest_runs(events).items() if cid in cases}
         results = {cid: evaluate(cases[cid], run, GLOBAL, FLATS.get(cases[cid]["resident_id"]))
                    for cid, run in runs.items()}
-        per_case, found = unseen_judgments(key, cases, runs, judged, p0)
+        previous = None
+        prev_rel, prev_key = PREVIOUS_UNSEEN_LOGS.get(key, (None, None))
+        if prev_rel and (ROOT / prev_rel).exists():
+            prev_runs = {cid: r for cid, r in latest_runs(read_events([ROOT / prev_rel])).items() if cid in cases}
+            previous = (prev_runs, unseen_judgments(prev_key, cases, prev_runs, judged, prev_p0)[0])
+            if key == "p0":
+                prev_p0 = previous
+        per_case, found = unseen_judgments(key, cases, runs, judged, p0, previous)
         problems += found
         if key == "p0":
             p0 = (runs, per_case)
@@ -1372,26 +1393,42 @@ def final_regression_doc(finals: list[tuple]) -> list[str]:
 
 def final_cost_section(finals: list[tuple]) -> list[str]:
     """Checklist SM-24: the monthly cost of the final workload, from the final runs' tokens and LLM time, with the
-    prices and assumptions of Task 5(c) (task5_report.py), next to Task 5's E3, the basis of its estimate."""
+    prices and assumptions of Task 5(c) (task5_report.py), next to Task 5's E3, the basis of its estimate. Each run's
+    LLM time is priced on the machine it was measured on (its run header): the CPU VM of Task 5(c), or, for runs on the
+    BITS Prayogshala GPU, the hourly rate the lab charged (task5_prices.json, 'gpu')."""
     import math
 
     from task5_report import (CONVERSATIONS_PER_FLAT_MONTH, DAYS_PER_MONTH, FLATS_PER_SOCIETY, HOURS_PER_MONTH,
                               MAX_BUSY, PEAK_HOUR_SHARE, PRICES, SOCIETIES_SCALED, hosted_cached, money, per_case,
                               vm_hour)
+
+    def device_of(events: list[dict]) -> str:
+        head = next((e for e in events if e["event"] == "run_header"), {})
+        return (head.get("llm") or {}).get("device") or "cpu"
+
+    def server(device: str, currency: str) -> tuple[str, float]:
+        if device.startswith("cuda") and PRICES.get("gpu"):
+            return "GPU (A40), lab rate", PRICES["gpu"]["per_hour"][currency]
+        return f"VM `{PRICES['vm']['sku']}`", vm_hour(currency)["payg"]
+
     out = ["## Monthly cost of the final workload (checklist SM-24)", "",
            f"Measured means per conversation (one case of the suite = one conversation) from the final runs, next to "
            f"Task 5's run E3 (the same model and cache on the Task 5 code, P0), which Task 5(c) priced. The workload "
-           f"and prices are Task 5's: {FLATS_PER_SOCIETY} flats x {CONVERSATIONS_PER_FLAT_MONTH:g} conversations a "
-           f"month, {PEAK_HOUR_SHARE:.0%} of a day's conversations in the busiest hour, VMs kept at most "
-           f"{MAX_BUSY:.0%} busy in that hour, {SOCIETIES_SCALED} societies for the scale-out; VM "
-           f"`{PRICES['vm']['sku']}` pay-as-you-go, list prices retrieved {PRICES['retrieved']} "
-           "([task5_prices.json](task5_prices.json)). These are estimates from measured times on the test machine, "
-           "not a measured bill.", ""]
-    e3 = latest_runs(read_events([ROOT / E3_LOG])) if (ROOT / E3_LOG).exists() else {}
-    configs = [("Task 5, E3 (Task 5 code, P0)", e3)] + [(label, runs) for label, _, runs, _, _ in finals if runs]
+           f"is Task 5's: {FLATS_PER_SOCIETY} flats x {CONVERSATIONS_PER_FLAT_MONTH:g} conversations a month, "
+           f"{PEAK_HOUR_SHARE:.0%} of a day's conversations in the busiest hour, servers kept at most {MAX_BUSY:.0%} "
+           f"busy in that hour, {SOCIETIES_SCALED} societies for the scale-out. Each run's LLM time is priced on the "
+           f"machine it was measured on: E3 ran on the test machine's CPU, priced as an Azure VM "
+           f"`{PRICES['vm']['sku']}` pay-as-you-go (list prices retrieved {PRICES['retrieved']}); the final runs ran on "
+           f"the BITS Prayogshala A40 GPU, priced at the rate the lab charged "
+           f"(USD {PRICES['gpu']['per_hour']['USD']:.3f} an hour, an academic rate, not a cloud list price; "
+           "[task5_prices.json](task5_prices.json)). These are estimates from measured times, not a measured bill.", ""]
+    e3_events = read_events([ROOT / E3_LOG]) if (ROOT / E3_LOG).exists() else []
+    e3 = latest_runs(e3_events) if e3_events else {}
+    configs = [("Task 5, E3 (Task 5 code, P0)", e3, device_of(e3_events))] + \
+              [(label, runs, device_of(events)) for label, events, runs, _, _ in finals if runs]
     per_society = FLATS_PER_SOCIETY * CONVERSATIONS_PER_FLAT_MONTH
     rows, cost_rows = [], []
-    for label, runs in configs:
+    for label, runs, device in configs:
         ids = [c for c in CORE if c in runs]
         if not ids:
             continue
@@ -1399,26 +1436,26 @@ def final_cost_section(finals: list[tuple]) -> list[str]:
         tot = {k: sum(r[k] for r in u) for k in u[0]}
         n = len(ids)
         llm_s = tot["llm_s"] / n
-        rows.append([label, n, f"{tot['calls'] / n:.2f}", round(tot["prompt"] / n), round(tot["cached"] / n),
+        rows.append([label, device, n, f"{tot['calls'] / n:.2f}", round(tot["prompt"] / n), round(tot["cached"] / n),
                      round(tot["output"] / n), f"{llm_s:.0f} s", f"{tot['wall_s'] / n:.0f} s"])
         for currency in ("INR", "USD"):
-            price = vm_hour(currency)["payg"]
-            vms = [max(1, math.ceil(monthly / DAYS_PER_MONTH * PEAK_HOUR_SHARE * llm_s / (3600 * MAX_BUSY)))
-                   for monthly in (per_society, per_society * SOCIETIES_SCALED)]
-            cost_rows.append([label, currency, money(llm_s / 3600 * price, currency),
-                              money(per_society * llm_s / 3600 * price, currency), vms[0],
-                              money(vms[0] * HOURS_PER_MONTH * price, currency), vms[1],
-                              money(vms[1] * HOURS_PER_MONTH * price, currency)])
-    out += [table(["Run", "Conversations", "LLM calls", "Prompt tokens", "From the cache", "Output tokens",
+            name, price = server(device, currency)
+            servers = [max(1, math.ceil(monthly / DAYS_PER_MONTH * PEAK_HOUR_SHARE * llm_s / (3600 * MAX_BUSY)))
+                       for monthly in (per_society, per_society * SOCIETIES_SCALED)]
+            cost_rows.append([label, name, currency, money(llm_s / 3600 * price, currency),
+                              money(per_society * llm_s / 3600 * price, currency), servers[0],
+                              money(servers[0] * HOURS_PER_MONTH * price, currency), servers[1],
+                              money(servers[1] * HOURS_PER_MONTH * price, currency)])
+    out += [table(["Run", "Device", "Conversations", "LLM calls", "Prompt tokens", "From the cache", "Output tokens",
                    "LLM time", "Turn time"], rows), "",
-            "Per conversation: busy-time cost (the LLM time at the pay-as-you-go price); per month: busy-time cost "
-            "of one society, and the always-on VMs the busiest hour needs, for one society and for "
+            "Per conversation: busy-time cost (the LLM time at the hourly price); per month: busy-time cost of one "
+            "society, and the always-on servers the busiest hour needs, for one society and for "
             f"{SOCIETIES_SCALED} societies.", "",
-            table(["Run", "Currency", "Busy-time cost per conversation", "Busy-time cost a month, one society",
-                   "VMs, one society", "Always-on VMs a month, one society", f"VMs, {SOCIETIES_SCALED} societies",
-                   f"Always-on VMs a month, {SOCIETIES_SCALED} societies"], cost_rows), ""]
+            table(["Run", "Priced as", "Currency", "Busy-time cost per conversation", "Busy-time cost a month, one society",
+                   "Servers, one society", "Always-on servers a month, one society", f"Servers, {SOCIETIES_SCALED} societies",
+                   f"Always-on servers a month, {SOCIETIES_SCALED} societies"], cost_rows), ""]
     rows = []
-    for label, runs in configs:
+    for label, runs, _ in configs:
         ids = [c for c in CORE if c in runs]
         if not ids:
             continue

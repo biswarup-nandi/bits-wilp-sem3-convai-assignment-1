@@ -33,7 +33,7 @@ from .db import connect, create_database
 from .event_log import EventLog, Redactor
 from .llm import make_llm
 from .memory import FACT_LABELS, MemoryStore, short_day
-from .nlu import Intent, Understander
+from .nlu import Intent, Understander, complaint_categories
 from .reliability import READ_BACK, CircuitBreaker, FaultInjector, ToolExecutor
 from .responder import FLAT_PATTERN, ID_PATTERN, Reply, Responder
 from .router import SLOT_FILLING_INTENTS, RouteDecision, restates, route
@@ -51,6 +51,8 @@ BOOKING_WORDS = re.compile(r"\b(?:book|reserve|another|again|new)\b", re.I)
 CANCEL_WORDS = re.compile(r"\bcancel", re.I)
 MOVE_WORDS = re.compile(r"\b(?:move|shift|reschedule|postpone|prepone|swap|instead|change)\b", re.I)
 INSTEAD_WORD = re.compile(r"\binstead\b", re.I)
+# A rule exception about money (BR-01): the refusal says how to pay.
+DUES_WORDS = re.compile(r"\b(?:dues?|bills?|overdue|paid|pay|payment|fees?|maintenance)\b", re.I)
 GENERIC_RECALL = re.compile(r"\b(?:remember|know|saved|stored|kept|have)\b[\w\s']{0,20}\babout me\b|"
                             r"\bwhat (?:do |did )?you (?:remember|have (?:saved|stored|on me))\b|"
                             r"\bwhat (?:have you|do you have) (?:saved|stored|on me)\b", re.I)
@@ -993,11 +995,39 @@ class ConversationManager:
             seed = [{"turn": self.state.turn, "tool": a.tool, "args": a.args, **(a.result or {})} for a in failed]
             return self._agent_reply(text, nlu, resumed, seed=seed, executed=results)
         down = self._still_down(awaiting)
-        facts = {"actions": results, **({"still_not_available": [d["source"] for d in down]} if down else {})}
+        kept = self._unchanged_bookings(awaiting)
+        facts = {"actions": results, **({"still_not_available": [d["source"] for d in down]} if down else {}),
+                 **({"unchanged_bookings": [k["source"] for k in kept]} if kept else {})}
         return self.responder.compose(kind="action_result", user_text=text, facts=facts,
-                                      **self._stm(notes=False), done_ids=self._done_ids(results), required=down,
-                                      fallback=" ".join([self._results_text(results)] + [d["source"] for d in down]),
+                                      **self._stm(notes=False), done_ids=self._done_ids(results),
+                                      required=down + kept,
+                                      fallback=" ".join([self._results_text(results)] +
+                                                        [d["source"] for d in down + kept]),
                                       component=component, claim_check=self._claim_check())
+
+    def _unchanged_bookings(self, actions: list[PendingAction]) -> list[dict]:
+        """A resident with several bookings cancelled one (MD-03): the reply names the others as unchanged, so it is
+        clear which one went. Required facts (checklist SM-13) from the booking list read in this session."""
+        done = [a.args.get("booking_id") for a in actions if a.tool == "cancel_booking" and a.status == "DONE"]
+        if not done:
+            return []
+        cancelled = set(done) | {a.args.get("booking_id") for a in self.state.actions("DONE")
+                                 if a.tool == "cancel_booking"}
+        for o in reversed(self.state.observations):
+            listed = (o.get("result") or {}).get("bookings") or []
+            if o.get("tool") != "list_my_bookings" or o.get("status") != "OK" or \
+                    not any(b.get("booking_id") in done for b in listed):
+                continue
+            out = []
+            for b in listed:
+                if b["booking_id"] in cancelled or b.get("status") == "CANCELLED":
+                    continue
+                name = self.catalog[b["amenity"]]["name"].lower()
+                out.append({"kind": "id", "value": b["booking_id"], "label": f"{b['booking_id']} unchanged",
+                            "source": f"Your other booking {b['booking_id']} ({name}, {b['day']}, {b['slot']} "
+                                      f"{b['time']}) is unchanged."})
+            return out
+        return []
 
     def _do_memory_consent(self, text, nlu, resumed):
         request, self.state.consent_request = self.state.consent_request, None
@@ -1031,9 +1061,28 @@ class ConversationManager:
                     "office (Mon-Sat 10:00-18:00) can help with questions about your account." if exception else
                     "Sorry, that's outside what I can help with. I can help with amenity bookings, maintenance dues, "
                     "complaints and society information.")
+        required, offer = [], ("", "")
+        if exception:
+            # The refusal says where the resident can turn instead (BR-01: paying the overdue bill, at the office).
+            recent = " ".join([text] + [m["text"] for m in self.state.history[-4:-1] if m["role"] == "assistant"])
+            instead = next(e["answer"] for e in self.faq if e["id"] == "payment_methods") \
+                if DUES_WORDS.search(recent) else "The society office (Mon-Sat 10:00-18:00) handles requests about " \
+                                                  "your account."
+            facts["instead"] = instead
+            required = [{"kind": "pattern", "value": r"\boffice\b", "label": "where to turn instead (the society office)",
+                         "source": instead}]
+        else:
+            categories = sorted(complaint_categories(text))
+            if len(categories) == 1:
+                # OOS-03: a request ServiceMate cannot do about a problem it can take up as a complaint.
+                word = categories[0].lower()
+                facts["can_offer_instead"] = f"raise a {categories[0]} complaint with the society"
+                offer = (f"I can raise a {categories[0]} complaint with the society about it instead - just tell me "
+                         f"what is happening and where.",
+                         rf"\b{word}\b[^.?!]{{0,60}}\bcomplaint|\bcomplaint\b[^.?!]{{0,60}}\b{word}\b")
         return self.responder.compose(kind="refuse", user_text=text, facts=facts, **self._stm(),
                                       done_ids=self._done_ids(resumed), fallback=fallback, tools_called=bool(resumed),
-                                      component=component)
+                                      component=component, required=required, offer=offer)
 
     def _do_rule_refusal(self, text, nlu, resumed):
         issue = next(x for x in nlu.issues if x["code"] in ("OUT_OF_WINDOW", "PAST_DATE"))

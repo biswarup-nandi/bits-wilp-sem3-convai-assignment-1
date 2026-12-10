@@ -66,6 +66,109 @@ CATEGORY_WORDS = {
 }
 PLACEHOLDERS = {"none", "null", "n/a", "na", "unknown", "general", "not specified", "unspecified", "not given",
                 "not mentioned", "tbd", "-", "?"}
+# A complaint description must say what is wrong: one that has no word left once these are removed ("something is
+# broken in my flat", "plumbing complaint", "a problem in my bathroom") is too vague to raise (checklist SM-15).
+VAGUE_WORDS = {
+    # function words
+    "a", "an", "the", "my", "our", "is", "are", "was", "were", "be", "been", "in", "on", "at", "of", "for", "to",
+    "and", "or", "with", "it", "its", "this", "that", "there", "theres", "here", "i", "we", "me", "us", "you", "some",
+    "any", "has", "have", "had", "can", "could", "would", "will", "just", "very", "so", "also", "again", "from", "by",
+    "about", "as", "into", "near", "inside", "please", "much", "really", "s", "re", "ve", "m", "d",
+    # what any complaint says
+    "something", "anything", "thing", "things", "problem", "problems", "issue", "issues", "complaint", "complaints",
+    "complain", "broken", "fix", "repair", "help", "someone", "somebody", "anyone", "come", "look", "check", "send",
+    "need", "want", "new", "wrong", "trouble", "raise", "report", "file", "register", "log", "urgent", "attend",
+    # where it is (the location is a separate slot)
+    "flat", "home", "house", "apartment", "room", "bathroom", "kitchen", "bedroom", "hall", "hallway", "corridor",
+    "balcony", "area", "floor", "building", "tower", "block", "society", "place",
+    # the category names themselves
+    "plumbing", "electrical", "housekeeping", "security", "noise", "parking", "lift", "other", "maintenance"}
+# Intents that need the message to ask for them: a label the model gives without these words is a guess.
+INTENT_WORDS = {
+    "recall_memory": ("remember", "know about", "saved", "stored", "store", "on file", "have my", "have on",
+                      "forget", "prefer", "usual", "about me", "email", "slot", "badminton time"),
+    "policy_exception": ("exception", "waive", "waiver", "as paid", "mark", "despite", "anyway", "bend", "override",
+                         "ignore", "remove", "excuse", "just this once", "let me book", "allow me", "special"),
+}
+# FAQ questions the understand step must not miss (checklist SM-14): a clause that asks something and names a topic
+# (first words) and what about it (second words) is a question for that FAQ entry; the third words alone suffice.
+FAQ_TERMS = {
+    "gym_timings": (("gym",), ("time", "timing", "hour", "open", "close", "closing", "when"), ()),
+    "garbage_collection": (("garbage", "trash", "rubbish", "waste"), ("collect", "pick", "pickup", "time", "when"), ()),
+    "payment_methods": (("pay", "payment"), ("how", "where", "way", "method", "upi"), ()),
+    "clubhouse_rules": (("clubhouse", "club house", "party hall"),
+                        ("fee", "cost", "price", "charge", "rate", "how much", "capacity", "how many", "hold",
+                         "rule", "timing"), ()),
+    "guest_room_rules": (("guest room", "guestroom"),
+                         ("fee", "cost", "price", "charge", "rate", "how much", "per night", "rule"),
+                         ("check-in", "checkin", "check-out", "checkout", "check in time", "check out time")),
+    "badminton_rules": (("badminton", "court"), ("fee", "cost", "price", "charge", "how much", "rule", "how do i book",
+                                                 "how to book", "how far ahead"), ()),
+    "cancellation_policy": (("cancel",), ("rule", "policy", "policies", "until when", "how late", "deadline",
+                                          "cut-off", "cutoff"), ()),
+    "dues_and_bookings": (("due", "dues", "unpaid", "pending", "overdue"), ("can i book", "allowed to book",
+                                                                            "still book"), ()),
+    "office_and_emergency": (("office", "emergency", "intercom"), ("hour", "time", "timing", "open", "close",
+                                                                   "closing", "number", "who"), ()),
+    "visitor_parking": (("visitor", "guests"), ("park",), ()),
+    "pets_policy": (("pet", "dog", "cat"), ("allow", "rule", "policy", "can i", "bring", "permitted"), ()),
+    "move_in_out": (("move in", "move out", "moving in", "moving out"), ("how", "rule", "process", "noc"), ()),
+    "complaint_response_times": (("complaint",), ("how fast", "how long", "how quickly", "how soon", "response time",
+                                                  "handled", "attended"), ()),
+}
+QUESTION = re.compile(r"\?|^\W*(?:also\W+)?(?:what|whats|what's|how|when|where|which|who|why|is|are|can|do|does)\b|"
+                      r"\b(?:tell me|remind me|let me know|explain|i want to know|i'd like to know)\b", re.I)
+# A message the model returned no request for, although it asks for one in so many words (N-MD-04 "I want to
+# cancel."): the request is taken from the verb, with its details left to the slot-filling questions.
+REQUEST_VERBS = (("reschedule_booking", r"\b(?:reschedule|postpone|move|shift)\b"),
+                 ("cancel_booking", r"\bcancel\w*\b"),
+                 ("raise_complaint", r"\b(?:complain\w*|report a problem)\b"),
+                 ("book_amenity", r"\b(?:book|reserve)\b"))
+NEGATED = re.compile(r"\b(?:not|don't|dont|do not|never|no need)\b", re.I)
+BOOK_WORDS = re.compile(r"\b(?:book|reserve)\b", re.I)
+ONE_NIGHT = re.compile(r"\bthe night of\b|\b(?:one|1|a|single)\s+night\b", re.I)
+GREETING = re.compile(r"^\W*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening))\b", re.I)
+GOODBYE = re.compile(r"\b(?:bye|goodbye|good\s+night|that's\s+all|that\s+is\s+all|nothing\s+else)\b", re.I)
+OWN_BOOKING = re.compile(r"\b(?:my|the)\s+(?:[\w-]+\s+){0,2}?(guest\s?room|club\s?house|party hall|hall|badminton|"
+                         r"court)\s+(?:booking|reservation|slot)s?\b", re.I)
+NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+                "ten": 10, "twelve": 12, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+                "sixty": 60}
+# Checklist SM-14: messages that look complex are understood with the step-by-step prompt (prompts/
+# nlu_prompt_complex.md), the others with the few-shot prompt. The rule reads only the message and the calendar; it
+# was written for Task 2's offline comparison (scripts/task2_selective.py, docs/task2_selective.md) before any
+# result of it was computed. Kinds of request a message can make; two or more kinds is "more than one request".
+REQUEST_KINDS = {
+    "book": r"\b(?:book|reserve|get (?:the|a) (?:clubhouse|court|guest room|hall))\b",
+    "cancel": r"\bcancel",
+    "move": r"\b(?:move|shift|reschedule|postpone|prepone)\b",
+    "complaint": r"\b(?:complain\w*|raise|report|leak\w*|broken|not working|fused|stopped working)\b",
+    "status": r"\b(?:status|what's happening|update on|any news)\b",
+    "dues": r"\b(?:dues|bill|bills|maintenance (?:amount|charges)|owe)\b",
+    "availability": r"\b(?:free|available|availability|vacant)\b",
+    "info": r"\b(?:how much|what time|timings?|cost|fee|rules?|allowed|capacity|hold)\b",
+    "memory": r"\b(?:remember|forget|save my|delete my)\b",
+}
+CONDITIONAL = re.compile(r"\b(?:if|otherwise|instead|or else|else|unless|in case|failing that)\b", re.I)
+CHANGE = re.compile(r"\b(?:book|reserve|cancel|move|shift|reschedule|raise|complain)\w*\b", re.I)
+ANY_ID = re.compile(r"\b(?:BK|C)-\d{4}\b", re.I)
+
+
+def request_kinds(text: str) -> set[str]:
+    return {k for k, p in REQUEST_KINDS.items() if re.search(p, text, re.I)}
+
+
+def looks_complex(text: str, today: date) -> str | None:
+    """Why the message looks complex, or None. Only the message and the calendar are read."""
+    if len(request_kinds(text)) >= 2:
+        return "more than one kind of request"
+    if CONDITIONAL.search(text) and CHANGE.search(text):
+        return "a conditional change"
+    words = re.findall(r"[a-z']+", text.lower())
+    if CHANGE.search(text) and not ANY_ID.search(text) and not find_dates(text, today) and not find_times(text) \
+            and len(words) <= 8:
+        return "a short change request without a date, time or ID"
+    return None
 BOOKING_ID = re.compile(r"BK-\d{4}")
 TICKET_ID = re.compile(r"C-\d{4}")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -207,10 +310,68 @@ def _slot_words(text: str) -> set[str]:
     return {SLOT_WORDS[w.lower()] for w in re.findall(r"\b(morning|afternoon|evening|night|tonight)\b", text, re.I)}
 
 
+def _has(text: str, term: str) -> bool:
+    """A word or phrase in lower-case text: a phrase as written, a word also with a plural or verb ending."""
+    if " " in term or "-" in term:
+        return term in text
+    return re.search(rf"\b{re.escape(term)}(?:s|es|ed|d|ing|ings|ion|ions|lation|lations|led|ling)?\b", text) is not None
+
+
+def _clauses(text: str) -> list[str]:
+    """The message cut into the parts a resident joins requests with (sentences, 'and', 'also', ' - ')."""
+    parts = re.split(r"(?<=[?!.;])\s+|\s+(?:and|also|plus|then)\b|\s+-\s+", text.lower())
+    return [p.strip() for p in parts if p and p.strip(" ,")]
+
+
+def faq_questions(text: str) -> list[str]:
+    """The FAQ topics the message asks about (FAQ_TERMS), in the order asked."""
+    found = []
+    for clause in _clauses(text):
+        if not QUESTION.search(clause):
+            continue
+        for topic, (subjects, aspects, alone) in FAQ_TERMS.items():
+            if topic not in found and (any(_has(clause, t) for t in alone) or
+                                       (any(_has(clause, s) for s in subjects) and
+                                        any(_has(clause, a) for a in aspects))):
+                found.append(topic)
+    return found
+
+
+def vague_description(value) -> bool:
+    """True when a complaint description does not say what is wrong (VAGUE_WORDS)."""
+    return not [w for w in re.findall(r"[a-z]+", str(value).lower()) if w not in VAGUE_WORDS]
+
+
+def complaint_categories(text: str) -> set[str]:
+    """The complaint categories whose words (CATEGORY_WORDS) the text uses."""
+    words = re.findall(r"[a-z]+", text.lower())
+    return {c for c, keys in CATEGORY_WORDS.items() if any(w.startswith(k) for w in words for k in keys)}
+
+
+def _said_number(text: str, value) -> bool:
+    words = re.findall(r"[a-z]+|\d+", text.lower())
+    return str(value) in words or any(NUMBER_WORDS.get(w) == value for w in words)
+
+
+def _without(intents: list, drop: set[int]) -> list:
+    """The intents without those at the given positions; depends_on is renumbered (None if it pointed to one)."""
+    kept, position = [], {}
+    for k, intent in enumerate(intents):
+        if k not in drop:
+            position[k] = len(kept)
+            kept.append(intent)
+    for intent in kept:
+        if intent.depends_on is not None:
+            intent.depends_on = position.get(intent.depends_on)
+    return kept
+
+
 class Understander:
     def __init__(self, llm, prompts: dict, settings, log, context, rules: dict, faq: list[dict]):
         self.llm = llm
         self.prompt = prompts["nlu_prompt"]
+        # Checklist SM-14: the step-by-step prompt for messages that look complex (looks_complex), if there is one.
+        self.complex_prompt = prompts.get("nlu_prompt_complex")
         self.settings = settings
         self.log = log
         self.context = context
@@ -229,8 +390,9 @@ class Understander:
         if state.consent_request:
             waiting = "; ".join(x for x in (waiting, f"save {state.consent_request['key']} = "
                                                      f"{state.consent_request['value']}") if x)
+        why = looks_complex(text, now.date()) if self.complex_prompt else None
         messages, counts, cuts = self.context.build(
-            [Part("instructions", self.prompt)],
+            [Part("instructions", self.complex_prompt if why else self.prompt)],
             [Part("calendar", self._calendar(now), "Calendar"),
              Part("memory", prefs or "none", "Saved preferences"),
              Part("open_request", frame_text, "Open request (details still missing)"),
@@ -248,7 +410,9 @@ class Understander:
         result = self.interpret(replies, text, state, now, facts)
         self.log.write("nlu_result", stage="understand", component="nlu.Understander._check",
                        output=result.to_dict(), issues=result.issues, repaired=result.repaired,
-                       parse_ok=result.parse_ok)
+                       parse_ok=result.parse_ok,
+                       **({"prompt": "step_by_step" if why else "few_shot", "complex": why}
+                          if self.complex_prompt else {}))
         return result
 
     def interpret(self, replies: list[str], text: str, state, now: datetime, facts: dict) -> NLUResult:
@@ -337,11 +501,15 @@ class Understander:
             elif not [i for i in intents if i.name not in ("greeting", "goodbye")]:
                 intents.append(Intent(frame["intent"], dict(frame["slots"])))
                 issues.append({"code": "FRAME_CONTINUATION", "intent": frame["intent"]})
+        if not intents and confirmation is None and not out_of_scope:
+            intents = self._recover_request(text, today, issues)
 
         context_text = " ".join(m["text"] for m in state.history[-5:-1])
         last_text = next((m["text"] for m in reversed(state.history[:-1]) if m["role"] == "assistant"), "")
         intents = self._ground_preferences(intents, text, issues)
+        intents = self._ground_intents(intents, text, issues)
         self._ground_ids(intents, text, context_text, issues)
+        self._fill_booking_ref(intents, text, today, issues)
         self._ground_amenity_and_category(intents, text, context_text, frame, issues)
         self._ground_dates(intents, text, context_text, frame, today, issues, last_text)
         self._ground_slots(intents, text, context_text, frame, facts, issues)
@@ -351,12 +519,15 @@ class Understander:
                 intents = merged
                 self._ground_dates(intents, text, context_text, frame, today, issues)
                 self._ground_slots(intents, text, context_text, frame, facts, issues)
+        intents = self._drop_covered_checks(intents, text, issues)
         self._ground_nights(intents, text, today, issues)
         for intent in intents:
             key = intent.slots.get("key")
             if intent.name == "recall_memory" and key and not any(w in text.lower() for w in MEMORY_KEY_WORDS[key]):
                 issues.append({"code": "UNGROUNDED_KEY", "intent": intent.name, "llm": key})
                 intent.slots.pop("key")
+        if not out_of_scope:
+            self._add_faq(intents, text, issues)
         for k, intent in enumerate(intents):
             self._rule_checks(intent, k, today, issues)
             required = INTENT_SLOTS[intent.name][0]
@@ -459,6 +630,10 @@ class Understander:
                 # The model wrote the reference as text ("CLUBHOUSE-2026-12-02"): keep it in the structured form.
                 slots["booking_ref"] = {"amenity": _norm_amenity(ref), "date": iso.group(0)}
                 issues.append({"code": "BOOKING_REF_REPAIRED", "intent": name, "value": ref})
+            elif _norm_amenity(ref):
+                # "guest room booking": the booking is named by its amenity only (checklist SM-15).
+                slots["booking_ref"] = {"amenity": _norm_amenity(ref)}
+                issues.append({"code": "BOOKING_REF_REPAIRED", "intent": name, "value": ref})
             else:
                 issues.append({"code": "BAD_BOOKING_REF", "intent": name, "value": ref})
         elif isinstance(slots.get("booking_ref"), dict):
@@ -531,6 +706,83 @@ class Understander:
                     intent.slots.pop(key)
 
     @staticmethod
+    def _recover_request(text: str, today: date, issues: list) -> list[Intent]:
+        """The model found no request in a message that asks for one in so many words ("I want to cancel."): the
+        request is taken from its verb, with the details the message names without doubt; the rest are missing.
+        A message with no request verb that greets or says goodbye is that."""
+        found = [name for name, pattern in REQUEST_VERBS if re.search(pattern, text, re.I)]
+        if not found:
+            talk = "goodbye" if GOODBYE.search(text) else "greeting" if GREETING.search(text) else None
+            if talk:
+                issues.append({"code": "REQUEST_RECOVERED", "intent": talk, "slots": {}})
+                return [Intent(talk)]
+        if len(found) != 1 or NEGATED.search(text):
+            return []
+        name, slots = found[0], {}
+        if name in ("book_amenity", "check_availability"):
+            amenities = {code for word, code in AMENITY_WORDS if word in text.lower()}
+            days = {d.isoformat() for d in find_dates(text, today)}
+            times = set(find_times(text)) | _slot_words(text)
+            if len(amenities) == 1:
+                slots["amenity"] = next(iter(amenities))
+            if len(days) == 1:
+                slots["date"] = next(iter(days))
+            if slots.get("amenity") == "GUEST_ROOM":
+                slots["slot"] = "NIGHT"
+            elif len(times) == 1:
+                slots["slot"] = next(iter(times))
+        issues.append({"code": "REQUEST_RECOVERED", "intent": name, "slots": dict(slots)})
+        return [Intent(name, slots)]
+
+    @staticmethod
+    def _ground_intents(intents: list[Intent], text: str, issues: list) -> list[Intent]:
+        """Labels the message gives no ground for: a guest count the resident did not state (an FAQ question read as
+        provide_info), and a memory question or a rule exception in a message that asks for neither."""
+        lower, drop = text.lower(), set()
+        for k, intent in enumerate(intents):
+            if intent.name == "provide_info":
+                count = intent.slots.get("guest_count")
+                if count is not None and not _said_number(text, count):
+                    issues.append({"code": "UNGROUNDED_SLOT", "intent": intent.name, "llm": count})
+                    intent.slots.pop("guest_count")
+                if not intent.slots:
+                    drop.add(k)
+            elif intent.name in INTENT_WORDS and not any(w in lower for w in INTENT_WORDS[intent.name]):
+                drop.add(k)
+        for k in sorted(drop):
+            issues.append({"code": "UNGROUNDED_INTENT", "intent": intents[k].name})
+        return _without(intents, drop)
+
+    @staticmethod
+    def _fill_booking_ref(intents: list[Intent], text: str, today: date, issues: list) -> None:
+        """'Shift my clubhouse booking ...': a cancellation or move without a reference, in a message that names one
+        of the resident's bookings by its amenity, refers to that booking. A cancellation named by amenity only takes
+        the one date its own clause gives ('cancel my badminton slot tomorrow and ...')."""
+        matches = [m for m in OWN_BOOKING.finditer(text)
+                   if m.group(0).lower().startswith("my") or not m.group(0).lower().endswith(("slot", "slots"))]
+        named = {_norm_amenity(m.group(1)) for m in matches}
+        named.discard(None)
+        open_refs = [i for i in intents if i.name in ("cancel_booking", "reschedule_booking")
+                     and "booking_ref" not in i.slots]
+        if len(named) == 1 and len(open_refs) == 1:
+            amenity = next(iter(named))
+            open_refs[0].slots["booking_ref"] = {"amenity": amenity}
+            issues.append({"code": "BOOKING_REF_FILLED", "intent": open_refs[0].name, "code_value": amenity})
+        for intent in intents:
+            ref = intent.slots.get("booking_ref")
+            if intent.name != "cancel_booking" or not isinstance(ref, dict) or ref.get("date") or \
+                    not ref.get("amenity"):
+                continue
+            for m in matches:
+                if _norm_amenity(m.group(1)) == ref["amenity"]:
+                    clause = re.split(r"\s+(?:and|also|then|plus)\b|[.;?!]|\s-\s", text[m.start():], maxsplit=1)[0]
+                    days = list(dict.fromkeys(d.isoformat() for d in find_dates(clause, today)))
+                    if len(days) == 1:
+                        intent.slots["booking_ref"] = {**ref, "date": days[0]}
+                        issues.append({"code": "BOOKING_REF_DATE", "intent": intent.name, "code_value": days[0]})
+                    break
+
+    @staticmethod
     def _drop_redundant(intents: list[Intent], issues: list) -> list[Intent]:
         """After ungrounded values are removed, copies of a request can be left behind; an intent whose slots are
         all contained in another intent of the same name adds nothing."""
@@ -547,8 +799,30 @@ class Understander:
         return kept
 
     @staticmethod
+    def _drop_covered_checks(intents: list[Intent], text: str, issues: list) -> list[Intent]:
+        """An availability check for exactly what the same message asks to book adds nothing: booking checks it
+        first. Only when the message says book or reserve; without those words the pair is a question whether the
+        slot is free, which conversation_manager._reinterpret() answers as a check."""
+        if not BOOK_WORDS.search(text):
+            return intents
+        books = [i for i in intents if i.name == "book_amenity"]
+        drop = {k for k, i in enumerate(intents)
+                if i.name == "check_availability" and i.condition is None and i.slots and
+                any(all(b.slots.get(s) == v for s, v in i.slots.items() if s != "purpose") for b in books)}
+        for k in sorted(drop):
+            issues.append({"code": "REDUNDANT_INTENT", "intent": "check_availability"})
+        return _without(intents, drop)
+
+    @staticmethod
     def _ground_nights(intents, text, today, issues):
-        """'From the 18th to the 20th' is two guest-room nights: code counts them instead of trusting the model."""
+        """'From the 18th to the 20th' is two guest-room nights: code counts them instead of trusting the model.
+        'For the night of the 15th' is one."""
+        if ONE_NIGHT.search(text):
+            for intent in intents:
+                if intent.name == "book_amenity" and intent.slots.get("amenity") == "GUEST_ROOM" and \
+                        "nights" not in intent.slots:
+                    intent.slots["nights"] = 1
+                    issues.append({"code": "NIGHTS_FILLED", "llm": None, "code_value": 1})
         said = find_dates(text, today)
         if len(said) != 2 or said[1] <= said[0] or not re.search(r"\b(?:to|till|until|through)\b|-", text):
             return
@@ -562,9 +836,27 @@ class Understander:
                     intent.slots["nights"] = nights
 
     @staticmethod
+    def _add_faq(intents: list[Intent], text: str, issues: list) -> None:
+        """An FAQ question in the message (faq_questions) that no faq intent answers gets one, so the answer is
+        looked up instead of left out (MA-04: "how much does the guest room cost per night?" read as provide_info).
+        A faq intent whose topic was not a known FAQ id takes the topic asked about."""
+        asked = faq_questions(text)
+        faqs = [i for i in intents if i.name == "faq"]
+        have = {i.slots.get("topic") for i in faqs}
+        todo = [t for t in asked if t not in have]
+        for intent in faqs:
+            if not intent.slots.get("topic") and todo:
+                intent.slots["topic"] = todo.pop(0)
+                issues.append({"code": "FAQ_TOPIC_FILLED", "code_value": intent.slots["topic"]})
+        for topic in todo[:max(0, len(asked) - len(faqs))]:
+            intents.append(Intent("faq", {"topic": topic}))
+            issues.append({"code": "FAQ_ADDED", "code_value": topic})
+
+    @staticmethod
     def _ground_amenity_and_category(intents, text, context_text, frame, issues):
-        """An amenity must be named in the message, the recent conversation or the open request, and a complaint
-        category without a description must be supported by the message; otherwise it is a guess."""
+        """An amenity must be named in the message, the recent conversation or the open request (also the amenity of
+        a booking reference), and a complaint's category must be supported by what the resident said
+        (_ground_complaint); otherwise it is a guess."""
         said = f"{text} {context_text}".lower()
         named = {code for word, code in AMENITY_WORDS if word in said}
         if frame and frame["slots"].get("amenity"):
@@ -576,19 +868,50 @@ class Understander:
                 intent.slots.pop("amenity")
                 if intent.slots.get("slot") == "NIGHT":
                     intent.slots.pop("slot")
-            category = intent.slots.get("category")
-            words = re.findall(r"[a-z]+", text.lower())
-            if intent.name == "raise_complaint" and category and "description" not in intent.slots and \
-                    not any(w.startswith(k) for w in words for k in CATEGORY_WORDS.get(category, ())):
-                issues.append({"code": "UNGROUNDED_CATEGORY", "llm": category})
-                intent.slots.pop("category")
+            ref = intent.slots.get("booking_ref")
+            if isinstance(ref, dict) and ref.get("amenity") and ref["amenity"] not in named:
+                issues.append({"code": "UNGROUNDED_AMENITY", "intent": intent.name, "llm": ref["amenity"]})
+                ref = {k: v for k, v in ref.items() if k != "amenity"}
+                if ref:
+                    intent.slots["booking_ref"] = ref
+                else:
+                    intent.slots.pop("booking_ref")
+            if intent.name == "raise_complaint":
+                Understander._ground_complaint(intent, text, frame, issues)
+
+    @staticmethod
+    def _ground_complaint(intent: Intent, text: str, frame, issues: list) -> None:
+        """A description must say what is wrong (vague_description), and the category must be one the resident's words
+        support (CATEGORY_WORDS), unless the open request already has it. A category the message supports is kept;
+        otherwise, without a description it is dropped, so it is asked for; with one, the one category its words
+        support is used, or OTHER when they support none (a broken treadmill)."""
+        description = intent.slots.get("description")
+        if description is not None and vague_description(description):
+            issues.append({"code": "VAGUE_DESCRIPTION", "llm": description})
+            intent.slots.pop("description")
+            description = None
+        category = intent.slots.get("category")
+        if not category or (frame and frame["intent"] == "raise_complaint" and
+                            frame["slots"].get("category") == category) or category in complaint_categories(text):
+            return
+        support = complaint_categories(str(description or "")) or complaint_categories(text)
+        if description is None:
+            issues.append({"code": "UNGROUNDED_CATEGORY", "llm": category})
+            intent.slots.pop("category")
+        elif len(support) == 1:
+            intent.slots["category"] = next(iter(support))
+            issues.append({"code": "CATEGORY_CORRECTED", "llm": category, "code_value": intent.slots["category"]})
+        elif not support and category != "OTHER":
+            intent.slots["category"] = "OTHER"
+            issues.append({"code": "CATEGORY_CORRECTED", "llm": category, "code_value": "OTHER"})
 
     @staticmethod
     def _ground_dates(intents, text, context_text, frame, today, issues, last_text: str = ""):
         said = find_dates(text, today)
         slots_with_dates = [(i, key) for i in intents for key in DATE_KEYS if key in INTENT_SLOTS[i.name][0]
                             + INTENT_SLOTS[i.name][1]]
-        if len(said) == 1 and len(slots_with_dates) == 1:
+        if len(said) == 1 and len(slots_with_dates) == 1 and not any(
+                isinstance(i.slots.get("booking_ref"), dict) and i.slots["booking_ref"].get("date") for i in intents):
             intent, key = slots_with_dates[0]
             value = said[0].isoformat()
             if intent.slots.get(key) != value:
@@ -596,6 +919,7 @@ class Understander:
                                "intent": intent.name, "llm": intent.slots.get(key), "code_value": value})
                 intent.slots[key] = value
             return
+        Understander._align_dates(intents, said, issues)
         allowed = {d.isoformat() for d in said} | {d.isoformat() for d in find_dates(context_text, today)}
         if frame:
             allowed |= {v for k, v in frame["slots"].items() if k in DATE_KEYS}
@@ -606,12 +930,49 @@ class Understander:
                 issues.append({"code": "UNGROUNDED_DATE", "intent": intent.name, "llm": value})
                 intent.slots.pop(key)
                 dropped.append((intent, key))
+        for intent in intents:
+            ref = intent.slots.get("booking_ref")
+            if isinstance(ref, dict) and ref.get("date") and ref["date"] not in allowed:
+                issues.append({"code": "UNGROUNDED_DATE", "intent": intent.name, "llm": ref["date"]})
+                intent.slots["booking_ref"] = {k: v for k, v in ref.items() if k != "date"}
         previous = {d.isoformat() for d in find_dates(last_text, today)}
         if dropped and not said and len(previous) == 1 and len(dropped) == 1:
             # "Can you try once more?": the model meant a date but got it wrong; the request under discussion has one.
             intent, key = dropped[0]
             intent.slots[key] = next(iter(previous))
             issues.append({"code": "DATE_FROM_CONTEXT", "intent": intent.name, "code_value": intent.slots[key]})
+
+    @staticmethod
+    def _align_dates(intents, said, issues) -> None:
+        """'Book badminton tomorrow 7 am and also on Thursday 7 am': when the message names as many different dates
+            as the requests have date fields (the date of a booking being cancelled or moved first, then the new date),
+            and a field holds no date or one the message does not name, the dates are given to the fields in the order
+            they were said."""
+        order = list(dict.fromkeys(d.isoformat() for d in said))
+        fields = []
+        for intent in intents:
+            if isinstance(intent.slots.get("booking_ref"), dict):
+                # The booking being cancelled or moved has a date of its own, even when the model left it out
+                # ("move my guest room booking from the 12th to the 13th").
+                fields.append((intent, "booking_ref"))
+            fields += [(intent, key) for key in DATE_KEYS if key in INTENT_SLOTS[intent.name][0]
+                       + INTENT_SLOTS[intent.name][1]]
+
+        def value(field):
+            intent, key = field
+            return intent.slots["booking_ref"].get("date") if key == "booking_ref" else intent.slots.get(key)
+
+        values = [value(f) for f in fields]
+        if len(fields) < 2 or len(order) != len(fields) or all(v in order for v in values):
+            return
+        for (intent, key), old, new in zip(fields, values, order):
+            if old == new:
+                continue
+            if key == "booking_ref":
+                intent.slots["booking_ref"] = {**intent.slots["booking_ref"], "date": new}
+            else:
+                intent.slots[key] = new
+            issues.append({"code": "DATE_ALIGNED", "intent": intent.name, "llm": old, "code_value": new})
 
     @staticmethod
     def _ground_slots(intents, text, context_text, frame, facts, issues):
@@ -646,6 +1007,19 @@ class Understander:
                 if slot not in grounded:
                     issues.append({"code": "UNGROUNDED_SLOT", "intent": intent.name, "llm": slot})
                     intent.slots.pop("slot")
+            elif amenity is None and slot:
+                # No amenity yet, so neither check above applies: the slot must still be one the resident said
+                # (checklist SM-15: "Book something on the 15th" names no time).
+                grounded = said_slots | _slot_words(context_text) | set(said_times) | context_times | \
+                    {frame_slot, usual}
+                if slot not in grounded:
+                    issues.append({"code": "UNGROUNDED_SLOT", "intent": intent.name, "llm": slot})
+                    intent.slots.pop("slot")
+            new_slot = intent.slots.get("new_slot")
+            if new_slot and new_slot not in said_slots | set(said_times) | _slot_words(context_text) | context_times:
+                # A move keeps its slot unless the resident names a new one ("Move my booking to Sunday").
+                issues.append({"code": "UNGROUNDED_SLOT", "intent": intent.name, "llm": new_slot})
+                intent.slots.pop("new_slot")
 
     def _rule_checks(self, intent: Intent, k: int, today: date, issues: list) -> None:
         amenity, slot = intent.slots.get("amenity"), intent.slots.get("slot")

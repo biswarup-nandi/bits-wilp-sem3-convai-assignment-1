@@ -108,6 +108,7 @@ def main() -> None:
     by_sha = {c["sha"]: c for c in commits}
     # The code in the working tree now, hashed as the run headers hash it: a run of code not committed yet.
     working = code_sha256()
+    working_prompts = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((ROOT / "prompts").glob("*.md"))}
 
     def find(head: dict) -> dict:
         """The first commit (oldest) whose code, prompts and test data match the header, for either line ending."""
@@ -137,11 +138,11 @@ def main() -> None:
                    llm.get("model", "-"), llm.get("revision") or "-")
             groups[key].append(head)
 
-    def show(found, start: str, code: str | None = None) -> str:
+    def show(found, start: str, code: str | None = None, here: bool = False) -> str:
         """The commit to cite. A clean start commit that holds the logged code is cited itself (the code may have
-        been committed earlier and left unchanged since)."""
+        been committed earlier and left unchanged since). here: the files are those of the working tree now."""
         if found is None:
-            if code and code == working:
+            if (code and code == working) or here:
                 return "the working tree (not committed yet)"
             return "**not in any commit**"
         sha, day, _ = found
@@ -167,7 +168,8 @@ def main() -> None:
                    else "code missing"] += 1
         counts["runs"] += len(heads)
         rows.append([f"`{log}`", len(heads), days[0] if len(days) == 1 else f"{days[0]} to {days[-1]}", f"`{start}`",
-                     f"`{code[:12]}`" if code != "-" else "-", code_cell, show(found["prompts"], start),
+                     f"`{code[:12]}`" if code != "-" else "-", code_cell,
+                     show(found["prompts"], start, here=head.get("prompts_sha256") == working_prompts),
                      show(found["data"], start), ", ".join(eols) or "-",
                      f"{model.split('/')[-1]} `{revision[:8]}`" if revision != "-" else model.split("/")[-1]])
     groups_with_code = counts["code found"] + counts["code in the working tree"] + counts["code missing"]
