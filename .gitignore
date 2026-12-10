@@ -5,3 +5,5 @@ logs/dev_*.jsonl
 .venv/
 .env
 __pycache__/
+# Office lock files (Word writes one next to an open document)
+~$*

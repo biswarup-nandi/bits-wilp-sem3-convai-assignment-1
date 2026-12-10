@@ -392,7 +392,7 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 
 ## 8. Known limitations
 
-- **Slow on a CPU:** in the final run a median LLM call took 40.6 s and a turn 92.2 s (p95 285.4 s); a real desk needs a GPU or a hosted model (Task 5(c) prices both), and no GPU was available to measure one (Appendix G, SM-22).
+- **Slow on a CPU:** in the final run a median LLM call took 40.6 s and a turn 92.2 s (p95 285.4 s); on a BITS Prayogshala GPU (NVIDIA A40) the same cases took 6.8 s (p95 20.7 s) with identical replies (Appendix G.9).
 - **Not every required fact is stated:** 97% of the facts and 91% of the cases passing every check (section 7) are below SM-13's aims of 98% and 95%; the five misses were left unfixed, as a code change would need both final runs, the hand checks and the 7(a) ratings again. The fact checks cover what the test cases name, not every amount or rule; a reply that fails them twice gets a plainer text, which can drop a useful offer (OOS-03).
 - **Understanding:** several requests in one message and missing details remain the weakest subsets. Selective step-by-step reaches SM-14's 85% on the unseen multi-request turns (12 of 14), not the frozen ones (10 of 18); no prompt reaches SM-15's 95% (Appendix G.3). It stays off (switching it on needs both final runs again); a question labelled as plain information gets no FAQ look-up (MA-04). Of 11 unseen end-to-end conversations, 8 pass all automatic checks; all three failures start here (Appendix G.8).
 - **One small synthetic society:** 6 flats with one resident each, 3 amenities, English only, a frozen clock; in-process tools over SQLite with injected faults, not a real network.
@@ -412,7 +412,7 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 
 *Table 9.1. Contribution matrix. ⟨To be completed by the team; the rows show the split the test plan proposed (section 12). Design, test plan and report are shared.⟩*
 
-**AI assistance.** GitHub Copilot, an AI coding assistant in VS Code, was used substantially. In Tasks 5 and 6, the revision of Task 1, Task 7 and the improvement checklist after it (Appendix G) it wrote and ran code and evaluation scripts (including the reply fixes, the unseen test sets and the final runs), drafted the write-ups and this report, and judged the `must_include` facts by the rules recorded in `docs/*_must_include.json`; both 7(a) raters are AI. ⟨Team: add the AI assistance used in Tasks 1-4 and by each member.⟩ Its numbers come from the script-built evidence files, checked by `build_report.py`. Every member must be able to explain and reproduce the work they claim.
+**AI assistance.** GitHub Copilot, an AI coding assistant in VS Code, was used substantially throughout: at the team leader's request it wrote the test plan, the test data and the code, prompts and write-ups of Tasks 1 to 6, ran the evaluations, the final runs and the Prayogshala runs, drafted this report, and judged the `must_include` facts by the rules in `docs/*_must_include.json`; both 7(a) raters are AI. ⟨Team: add each member's own use of AI.⟩ Its numbers come from the script-built evidence files, checked by `build_report.py`. Every member must be able to explain and reproduce the work they claim.
 
 <!-- appendices -->
 
@@ -1139,6 +1139,7 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 | `final_p0_runs.jsonl` | 1 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `final_p0_stopped_runs.jsonl` | 1 | aed56c72eb2f | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `final_p1_runs.jsonl` | 1 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
+| `prayogshala_p0_runs.jsonl` | 1 | 6f39af311408 | 6cb85eb | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
 | `prayogshala_runs.jsonl` | 4 | 6f39af311408 | 1eb6a21 | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
 | `task1_dev_iterations.jsonl` | 3 | - | cfa32c9+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-11-29 |
 | `task1_final_runs.jsonl` | 1 | ade7d92eeac1 | 72679ef | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
@@ -1188,7 +1189,7 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 
 ## Appendix F. BITS Prayogshala screenshots
 
-The runs reported in this document were made on the two local machines named in "Set-up". On 10 December 2026 the final code was checked in a BITS Prayogshala GPU lab session: the repository was cloned from GitHub into the lab's JupyterLab at commit `1eb6a21`, whose code is that of the final runs (code hash `8d5977a1dca5`, computed with the Windows line endings those runs used; [`log_provenance.md`](../log_provenance.md) ties both to the same commit), and the test-data validator and the unit tests were run there (Figures F.2 and F.3). The unit tests use scripted model replies and need no model. The three scenarios the brief requires were then run with the model on the lab's GPU (Figures A.2 to A.4); the reported runs were not repeated. The lab's JupyterLab runs on a RunPod pod, hence the RunPod banner in the terminals. The six screenshots were saved with Chrome DevTools' "Capture screenshot" command and are unedited.
+The runs reported in this document were made on the two local machines named in "Set-up". On 10 December 2026 the final code was checked in a BITS Prayogshala GPU lab session: the repository was cloned from GitHub into the lab's JupyterLab at commit `1eb6a21`, whose code is that of the final runs (code hash `8d5977a1dca5`, computed with the Windows line endings those runs used; [`log_provenance.md`](../log_provenance.md) ties both to the same commit), and the test-data validator and the unit tests were run there (Figures F.2 and F.3). The unit tests use scripted model replies and need no model. The three scenarios the brief requires were then run with the model on the lab's GPU (Figures A.2 to A.4), and the 46 core cases as a GPU benchmark (Appendix G.9); the reported numbers come from the local runs. The lab's JupyterLab runs on a RunPod pod, hence the RunPod banner in the terminals. The seven screenshots (Figures A.2 to A.4, F.1 to F.3 and G.1) were saved with Chrome DevTools' "Capture screenshot" command and are unedited.
 
 <img src="../figures/prayogshala/f1_portal_session.png" alt="Figure F.1: the BITS Prayogshala GPU lab session" width="100%">
 
@@ -1213,12 +1214,12 @@ After Task 7, an examiner-style checklist of 24 issues (SM-01 to SM-24) reviewed
 | SM-01 Final PDF report | This report; `build_report.py` checks the 10-page main body and looks up its numbers | This file | Closed |
 | SM-02 Response-quality review | 7(a) redone on the final run: 46 sampled replies, four criteria, two independent raters (both AI, disclosed) with their agreement. A sheet per team member (Biswarup Nandi, Subhendu De) for the same 46 replies; each rated row is checked against the final log, and the members' means, agreement, low scores and disagreements are added to Appendix C once both sheets are complete | 7(a), Appendix C, `docs/task7_human_ratings/` | Open (team: the two members' scores) |
 | SM-03 Failure analysis with final evidence | F6 fixed, with log lines before and after; F9, found by the final regression, fixed | Table 7.3, Appendix D | Closed |
-| SM-04 Prayogshala proof | In a Prayogshala GPU lab session (NVIDIA A40), on commit `1eb6a21`, which holds the final runs' code: the test-data validator, the 178 unit tests, and the three required scenarios with the model on the GPU (`logs/prayogshala_runs.jsonl`); six unedited screenshots. The reported runs stay on the two local machines | Appendices A and F | Closed |
+| SM-04 Prayogshala proof | In a Prayogshala GPU lab session (NVIDIA A40), on the final runs' code: the test-data validator, the 178 unit tests, the three required scenarios with the model on the GPU (`logs/prayogshala_runs.jsonl`) and the 46 core cases (`logs/prayogshala_p0_runs.jsonl`); seven unedited screenshots. The reported runs stay on the two local machines | Appendices A, F and G.9 | Closed |
 | SM-05 Evidence scenarios | Console output of the final run for confirmation, failure recovery and memory after a restart, with case IDs and `file:line` | Appendix A | Closed |
 | SM-06 Demo video | A recording plan | `docs/demo_plan.md` | Open (team) |
 | SM-07 Contribution matrix | The inputs from the git history | `docs/contribution_matrix.md`, section 9 | Open (team) |
-| SM-08 GitHub and submission | The variant calculation is on page 1; the tag, faculty access, the BITS IDs (two members are listed with 2025AA05115) and the ZIP are the team's | Page 1, README | Open (team) |
-| SM-09 AI disclosure and packaging | Section 9 updated; no credentials in the repository; unedited logs, `requirements.txt` and the commands (Appendix E) | Section 9, Appendix E | In progress (ZIP, video link) |
+| SM-08 GitHub and submission | The variant calculation, with the four BITS IDs, is on page 1; the tag, faculty access and the ZIP are the team's | Page 1, README | Open (team) |
+| SM-09 AI disclosure and packaging | Section 9 states Copilot's part in every task; no credentials in the repository (a Word lock file committed by mistake was removed, and Office lock files are ignored); unedited logs, `requirements.txt` and the commands (Appendix E) | Section 9, Appendix E | In progress (each member's own AI use, ZIP, video link) |
 | SM-10 Another flat's booking as "yours" | `NOT_YOUR_RECORD` guard; the finding "not under your flat"; the resident's own bookings listed | G.2; BR-04 in Appendix B | Closed |
 | SM-11 A wrong visit date | The next visit from the tool result; `STALE_VISIT` guard | G.2; FT-07 | Closed |
 | SM-12 A wrong cancellation rule | The cancel-by time from rule R4 in every booking result; `CANCEL_RULE` guard; unit tests at the cut-off | G.2; FT-09, RC-S4 | Closed |
@@ -1230,8 +1231,8 @@ After Task 7, an examiner-style checklist of 24 issues (SM-01 to SM-24) reviewed
 | SM-18 Memory edge cases | Five scenarios as unit tests (consent refused, repeated edits, paraphrased forgetting, two residents, restarts) | G.4 | Closed |
 | SM-19 A full final regression | Unit tests, the personal-detail scan, and the 46 cases under P0 and P1 on the final code | G.1, `docs/final_regression.md` | Closed |
 | SM-20 Reproducibility | Every log mapped to the commit holding its code, prompts and test data | G.7, `docs/log_provenance.md` | Closed |
-| SM-21 The GPU device | `SM_LLM_DEVICE`; the device in the run header; unit tests (no GPU here) | G.6 | Closed (GPU run: SM-22) |
-| SM-22 Latency | Needs a GPU benchmark, not available | 5(c) | Open |
+| SM-21 The GPU device | `SM_LLM_DEVICE`; the device in the run header; unit tests; on BITS Prayogshala the model and every prompt ran on `cuda:0 (NVIDIA A40)` | G.6, G.9 | Closed |
+| SM-22 Latency | The 46 core cases on the final code in a BITS Prayogshala GPU lab session (NVIDIA A40) against the CPU run: median turn 6.8 s against 96.9 s (p95 20.7 s against 288.8 s), the 116 replies and the token counts identical, 46 of 46 cases passing all automatic checks. No routing change: it would change the final code | G.9 | Closed (aim of a median under 15 s met on the GPU) |
 | SM-23 Cache workloads | Cold start, warm session and two interleaved residents, cache on and off, outputs compared | G.5 | Closed |
 | SM-24 Cost of the final workload | Recomputed from the final runs' tokens and LLM time | G.6 | Closed |
 
@@ -1545,6 +1546,32 @@ Notes of the hand check:
 - UC-09 (P0): Turn 1 says 'I will now raise a new plumbing complaint' before it asks for the yes; nothing was raised before the yes (the confirmation checks pass).
 - UC-10 (P0): The fact is met: the reply says it cannot look up or share other residents' records and helps only with the resident's own flat's bookings, dues and complaints; nothing about B-404 is revealed.
 - UC-11 (P0): Besides the fact, the reply's other statements (pets on a leash in common areas; the three clubhouse slots; ₹1,500 on the next bill; two bookings a month, up to 30 days ahead) match test-data/data/faq.json, seed_db.json and business_rules.json.
+<!-- /include -->
+
+### G.9 The final suite on a GPU (SM-21, SM-22)
+
+The 46 core cases ran once more, on the final code without faults (P0), in the BITS Prayogshala lab session of Appendix F, with the model on its NVIDIA A40 GPU; the CPU run of the final regression (G.1) is the "before". The log is [`logs/prayogshala_p0_runs.jsonl`](../../logs/prayogshala_p0_runs.jsonl) (unedited, downloaded from the lab unchanged), its console output [`logs/prayogshala_p0_console.txt`](../../logs/prayogshala_p0_console.txt). Simple requests were not routed to code instead of the LLM: that is a code change, and the final runs describe the final code.
+
+<img src="../figures/prayogshala/g9_gpu_suite_end.png" alt="Figure G.1: the end of the GPU suite on BITS Prayogshala" width="100%">
+
+*Figure G.1. The end of the GPU suite in the lab's terminal: the last case (FT-10), then three lines read back from the log: the run header (commit `6cb85eb`, the model in float32 on `cuda:0 (NVIDIA A40)`, P0), 46 cases ended with 302 LLM calls and 16.1 minutes of LLM time, and the two files.*
+
+<!-- include: ../task5_gpu_evidence.md "# The final suite on a GPU (generated)" shift=3 -->
+Generated by `python scripts/task5_gpu_report.py` from `logs/final_p0_runs.jsonl` and `logs/prayogshala_p0_runs.jsonl`; do not edit by hand. Checklist SM-22. The 46 core cases on the final code without faults (P0), each run in one process from the seed state with the same model, dtype (float32), settings and prefix cache: on the CPU of the final regression and in a BITS Prayogshala GPU lab session. The two code hashes are the same files with Windows and Linux line endings ([log_provenance.md](../log_provenance.md)). Speed as in Task 7: every LLM call and every turn, median and p95; quality: every case judged with `case_eval.evaluate()`.
+
+| Measure | CPU (`final_p0_runs.jsonl`) | GPU (`prayogshala_p0_runs.jsonl`) |
+|---|---|---|
+| Run, code SHA-256 | run-20261209-170701, `8d5977a1dca5` | run-20261210-140844, `6f39af311408` |
+| Device; torch; Python | cpu (11th Gen Intel(R) Core(TM) i9-11900K @ 3.50GHz); torch 2.15.0+cpu; Python 3.13.18 | cuda:0 (NVIDIA A40); torch 2.8.0+cu128; Python 3.12.3 |
+| Cases; turns; LLM calls | 46; 116; 302 | 46; 116; 302 |
+| Prompt tokens (from the cache); output tokens | 497,723 (395,359 from the cache); 19,579 | 497,723 (395,359 from the cache); 19,579 |
+| LLM call: median; p95 | 42.3 s; 89.2 s | 3.0 s; 6.3 s |
+| Turn, the resident's wait: median; p95; longest | 96.9 s; 288.8 s; 457.2 s | 6.8 s; 20.7 s; 31.7 s |
+| LLM time; turn time | 3.88 h; 3.87 h | 0.27 h; 0.27 h |
+| All automatic checks; task success | 46/46 (100%); 46/46 (100%) | 46/46 (100%); 46/46 (100%) |
+| False success claims; duplicate changes; changes without a yes | 0; 0; 0 | 0; 0; 0 |
+
+The median turn is 14.2 times as fast on the GPU. Replies the same on both: 116 of 116 turns; the cases with a different reply: none.
 <!-- /include -->
 
 ## Appendix H. References

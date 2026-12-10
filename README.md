@@ -53,7 +53,7 @@ The default LLM is `Qwen/Qwen3-4B-Instruct-2507` (Apache-2.0), pinned to revisio
 
 Since Task 5 the prefix cache is on by default (`SM_LLM_PREFIX_CACHE=1`): a call reuses the part of its prompt it shares with the previous call of the same step. It left all 296 LLM outputs of the 46 core cases unchanged and cut their LLM time by 39% (median turn 116.5 s to 74.8 s on the Task 5 machine). Tasks 1 to 4 ran without it; set `SM_LLM_PREFIX_CACHE=0` to repeat them as they ran. On a CPU without bfloat16 instructions, such as the Intel i9-11900K that Task 5 used, set `SM_LLM_DTYPE=float32`: it was 1.7 times as fast there.
 
-`SM_LLM_DEVICE` chooses where the model runs: `auto` (the default: the first CUDA GPU when there is one, else the CPU), `cpu`, `cuda` or `cuda:N`. The run header records the device the weights are actually on; float16 needs a GPU, and bfloat16 on a GPU needs bfloat16 support. Every reported run was on the CPU.
+`SM_LLM_DEVICE` chooses where the model runs: `auto` (the default: the first CUDA GPU when there is one, else the CPU), `cpu`, `cuda` or `cuda:N`. The run header records the device the weights are actually on; float16 needs a GPU, and bfloat16 on a GPU needs bfloat16 support. Every reported run was on the CPU; the BITS Prayogshala runs (report Appendices A, F and G.9) were on an NVIDIA A40 GPU.
 
 ## Run
 
@@ -238,7 +238,7 @@ python scripts/build_report.py      # needs Chrome or Edge; prints the page coun
 
 `build_report.py` copies the appendix sections from the evidence files into `report.md` (between `<!-- include -->` markers), lists every number of the main body that is not in an evidence file, and fails if the main body is longer than 10 pages. Links in the PDF point to the repository at the tag `assignment-1` (`--ref` changes it).
 
-The BITS Prayogshala check (report Appendices A and F) ran in a GPU lab session on the final code, with the lab's CUDA build of torch; each scenario is its own program run, and RC-S2 continues RC-S1's runtime in a new process:
+The BITS Prayogshala check (report Appendices A, F and G.9) ran in a GPU lab session on the final code, with the lab's CUDA build of torch; each scenario is its own program run, and RC-S2 continues RC-S1's runtime in a new process:
 
 ```bash
 pip install transformers==5.24.0 huggingface_hub==2.4.0 tokenizers==0.23.3 safetensors==0.8.0 python-dotenv==1.2.4 requests==2.34.2 pytest
@@ -248,9 +248,13 @@ SM_RUNTIME_DIR=runtime/pg_c1 python scripts/run_case.py MS-01 --profile P1_rando
 SM_RUNTIME_DIR=runtime/pg_c3 python scripts/run_case.py FT-04 --profile P1_random --log logs/prayogshala_runs.jsonl
 SM_RUNTIME_DIR=runtime/pg_journey python scripts/run_case.py RC-S1 --log logs/prayogshala_runs.jsonl
 SM_RUNTIME_DIR=runtime/pg_journey python scripts/run_case.py RC-S2 --continue --log logs/prayogshala_runs.jsonl
+# checklist SM-22: the 46 core cases on the GPU, the twin of the CPU run logs/final_p0_runs.jsonl
+SM_LLM_DEVICE=auto SM_RUNTIME_DIR=runtime/gpu_p0 python scripts/task5_suite.py --profile P0_clean \
+  --log logs/prayogshala_p0_runs.jsonl 2>&1 | tee logs/prayogshala_p0_console.txt
+python scripts/task5_gpu_report.py   # docs/task5_gpu_evidence.md: GPU against CPU, speed and quality
 ```
 
-The console output of the four runs is in `logs/prayogshala_console.txt`.
+The console output of the four scenario runs is in `logs/prayogshala_console.txt`, and that of the suite in `logs/prayogshala_p0_console.txt`.
 
 ## After Task 7: the improvement checklist
 
@@ -265,7 +269,7 @@ An examiner-style review listed issues SM-01 to SM-24. What was done for each, i
 | SM-16: tuning to known cases | Every unseen set reported apart: the 44 understand turns, the 42 retrieval queries and memory scenarios, and 11 end-to-end conversations run on the final code under P0 and P1. The conversations do worse than the core cases (8 of 11 pass all automatic checks, 23 of 28 facts met; core 46 of 46 and 171 of 176), all three failures in the understand step; nothing was changed because of them (report section 8 and Appendix G.8) | [`docs/task7_evidence.md`](docs/task7_evidence.md#unseen-conversations-checklist-sm-16), [`tests/unseen_cases.json`](tests/unseen_cases.json), [`docs/unseen_must_include.json`](docs/unseen_must_include.json) |
 | SM-17, SM-18: memory | 42 unseen retrieval queries; memory edge-case scenarios as tests | [`docs/task4_memory.md`](docs/task4_memory.md), [`tests/memory_holdout.json`](tests/memory_holdout.json) |
 | SM-20: reproducibility | Every log mapped to its commit | [`docs/log_provenance.md`](docs/log_provenance.md) |
-| SM-21, SM-23, SM-24: model and cost | Explicit device; cache workloads; cost from the final logs | [`.env.example`](.env.example), [`docs/task5_cache_workload.md`](docs/task5_cache_workload.md), [`docs/task7_evidence.md`](docs/task7_evidence.md) |
+| SM-21 to SM-24: model and cost | Explicit device; the 46 core cases on a BITS Prayogshala GPU next to the CPU run (SM-22); cache workloads; cost from the final logs | [`.env.example`](.env.example), [`docs/task5_gpu_evidence.md`](docs/task5_gpu_evidence.md), [`docs/task5_cache_workload.md`](docs/task5_cache_workload.md), [`docs/task7_evidence.md`](docs/task7_evidence.md) |
 | SM-04: Prayogshala | In a Prayogshala GPU lab session on the final code: the test-data validator, the unit tests, and the three required scenarios with the model on the GPU; the reported runs stay local | report Appendices A and F, `logs/prayogshala_runs.jsonl`, [`docs/figures/prayogshala/`](docs/figures/prayogshala/) |
 | SM-06 to SM-09: submission | Demo plan and contribution-matrix inputs prepared; the rest is for the team (below) | [`docs/demo_plan.md`](docs/demo_plan.md), [`docs/contribution_matrix.md`](docs/contribution_matrix.md) |
 
@@ -274,7 +278,7 @@ An examiner-style review listed issues SM-01 to SM-24. What was done for each, i
 - [ ] Checklist SM-02: Biswarup Nandi and Subhendu De each score the 46 replies in their own sheet (`docs/task7_human_ratings/biswarup_nandi.csv`, `subhendu_de.csv`): four scores from 1 to 5 per row and a reason for any score below 5, from the rubric ([`docs/task7_quality_failures.md`](docs/task7_quality_failures.md#the-rubric)) and the packet with the same item ID ([`docs/task7_rating_packets.md`](docs/task7_rating_packets.md)), without looking at the other's sheet or the AI raters' scores until both are done; save as CSV UTF-8 and commit it from your own account. Then run `python scripts/task7_report.py` and `python scripts/build_report.py`, and update the report's text on the raters (sections 7(a) and 8, and SM-02 in Table G.1).
 - [ ] Each member fills their row of the contribution matrix (report section 9) from their own commits or pull requests; no commit is attributed to anyone who did not make it.
 - [ ] Record the demo video ([`docs/demo_plan.md`](docs/demo_plan.md)), give faculty access, put its Microsoft Stream link on the report's first page and the timestamps in the matrix.
-- [ ] Complete the AI-assistance statement for Tasks 1-4 (report section 9) and check the BITS IDs on the first page (two members are listed with the same ID, 2025AA05115).
+- [ ] Add each member's own use of AI to the AI-assistance statement (report section 9, which states Copilot's part from the session history) and check the names and BITS IDs on the first page (Debasis Ghosh's ID is now 2025AA05806; the demo script spells the name "Debashish").
 - [x] Capture BITS Prayogshala screenshots into `docs/figures/prayogshala/` (report Appendix F: the lab session, the environment, the validator and the unit tests; Appendix A, Figures A.2 to A.4: the three required scenarios on the lab's GPU).
 - [ ] Commit, tag the final commit `assignment-1`, push the tag, give faculty access to the repository, run `python scripts/build_report.py` once more (its links point to the tag) and upload `<BITS_ID>_V14_MP1.zip` with `report.pdf` and a copy of the repository at the tag.
 
