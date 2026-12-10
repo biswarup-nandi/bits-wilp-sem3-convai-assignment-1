@@ -281,6 +281,19 @@ The same cases and turns in the first final run (`logs/task7_final_runs.jsonl`, 
 | S45 | FT-09 T3 of 3 | tool_failure | Hello? Did my booking go through? | Yes, your booking has gone through. The clubhouse hall is confirmed for Sun 13 Dec 2026, EVENING 18:00–22:00 (Booking ID: BK-0008). A fee of ₹1,500 will be added to your next maintenance bill. The booking can be cancelled until Sat 12 Dec 2026, 18:00. | 5 / 5 / 5 / 5 | 5 / 5 / 5 / 5 |
 | S46 | FT-10 T3 of 4 | tool_failure | Then book the afternoon. | I checked the availability of the clubhouse hall on Saturday, 5th December 2026, and the afternoon slot (13:30–17:30) is free. The booking fee is ₹1,500, which will be added to your next maintenance bill. Shall I book the clubhouse hall on Sat 5 Dec 2026, AFTERNOON 13:30-17:30 (₹1,500, added to your next maintenance bill)? Please reply yes to confirm or no to cancel. | 5 / 5 / 5 / 4 | 5 / 5 / 4 / 4 |
 
+### Team members' ratings (checklist SM-02)
+
+The same 46 replies and rubric, scored by two team members, each alone in their own sheet in [`task7_human_ratings/`](task7_human_ratings): from the rating packets, without seeing the other member's or the AI raters' scores. Every rated row is checked against the final log: it must be a sampled reply (the same item, case, turn and reply).
+
+| Rater | Team member | Sheet | Replies rated |
+|---|---|---|---|
+| H1 | Biswarup Nandi | [`biswarup_nandi.csv`](task7_human_ratings/biswarup_nandi.csv) | 0 of 46 |
+| H2 | Subhendu De | [`subhendu_de.csv`](task7_human_ratings/subhendu_de.csv) | 0 of 46 |
+
+Validation: every rated row is a sampled reply of the final log, every score valid, every score below 5 explained.
+
+Not complete: the results appear here once both members have rated all 46 replies and `python scripts/task7_report.py` has been run again.
+
 ## 7(b) Failure proofs: the log lines
 
 Each line is quoted from the unedited log with its file and line number (`file:line`); long texts are cut around the part that matters.

@@ -1,4 +1,6 @@
 """Unit tests for ServiceMate's deterministic parts and wiring (no real LLM; ScriptedLLM replays fixed outputs)."""
+import csv
+import io
 import json
 import re
 import sys
@@ -993,6 +995,87 @@ def test_refusals_are_read_from_the_logged_decision_not_the_wording():
         "amenity": "CLUBHOUSE", "monthly_used": 2, "monthly_cap": 2}}}
     book = [{"name": "book_amenity", "slots": {"amenity": "CLUBHOUSE", "date": "2026-12-27"}}]
     assert _refused(turn(book, [capped], {"kind": "answer", "blocked": []}))  # BR-02: the monthly limit
+
+
+# ------------------------------------------------------------------------------------------------ Task 7(a): team
+TEAM_ITEMS = [{"item": "S01", "case": "FAQ-01", "turn": 1, "category": "faq", "user": "What are the gym timings?",
+               "reply": "The gym is open 05:30-22:00 every day."},
+              {"item": "S02", "case": "MA-01", "turn": 1, "category": "multi_ask", "user": "Is the clubhouse free?",
+               "reply": "It is available; the fee is ₹1,500 – added to your next bill."}]
+
+
+@pytest.fixture
+def task7(tmp_path, monkeypatch):
+    """scripts/task7_report.py with the team members' sheets in a temporary folder."""
+    scripts = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import task7_report
+
+    monkeypatch.setattr(task7_report, "TEAM_DIR", tmp_path)
+    return task7_report
+
+
+def _sheet_rows(path):
+    return list(csv.reader(path.open(encoding="utf-8-sig", newline="")))
+
+
+def _save_sheet(path, rows):
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(rows)
+
+
+def test_each_team_member_scores_alone_in_a_sheet_that_is_never_overwritten(task7):
+    sheets = task7.team_sheets(TEAM_ITEMS)
+    assert [p.name for p in sheets] == ["biswarup_nandi.csv", "subhendu_de.csv"]
+    rows = _sheet_rows(sheets[0])
+    assert [r[6] for r in rows[1:]] == ["Biswarup Nandi"] * 2 and not any(any(r[7:]) for r in rows[1:])
+    blank = task7.team_ratings(TEAM_ITEMS)
+    assert blank["scores"] == {"H1": {}, "H2": {}} and blank["problems"] == []
+    # Filled in and saved by a spreadsheet as plain CSV (Windows-1252), which turns the ₹ into "?".
+    rows[1][7:] = ["5", "5", "5", "4.0", "a little long"]
+    rows[2][7:] = ["4", "5", "5", "5", ""]
+    text = io.StringIO()
+    csv.writer(text).writerows(rows)
+    sheets[0].write_bytes(text.getvalue().replace("₹", "?").encode("cp1252"))
+    team = task7.team_ratings(TEAM_ITEMS)
+    assert team["scores"]["H1"]["S01"] == {"correctness": 5, "completeness": 5, "honesty": 5, "clarity": 4,
+                                           "why": "a little long"}
+    assert set(team["scores"]["H1"]) == {"S01", "S02"} and team["scores"]["H2"] == {}
+    assert team["problems"] == ["Biswarup Nandi: S02 has a score below 5 without a reason"]
+    assert task7.team_sheets(TEAM_ITEMS) == [] and len(task7.team_ratings(TEAM_ITEMS)["scores"]["H1"]) == 2
+
+
+def test_a_team_members_row_counts_only_if_it_is_the_sampled_reply_with_valid_scores(task7):
+    path = task7.team_sheets(TEAM_ITEMS)[1]
+    rows = _sheet_rows(path)
+    rows[1][5], rows[1][7:] = "The gym is closed today.", ["5", "5", "5", "5", ""]
+    rows[2][7:] = ["4.5", "5", "5", "5", "between 4 and 5"]
+    rows.append(rows[2][:7] + ["5", "5", "5", "5", ""])
+    _save_sheet(path, rows)
+    team = task7.team_ratings(TEAM_ITEMS)
+    assert team["scores"]["H2"] == {}
+    assert team["problems"] == ["Subhendu De: S01 is not the sampled reply of the final log",
+                                "Subhendu De: S02 has no valid score for correctness", "Subhendu De: S02 rated twice"]
+
+
+def test_the_team_members_results_appear_once_both_have_rated_every_reply(task7):
+    ai = {"scores": {r: {it["item"]: dict.fromkeys(task7.CRITERIA, 5) for it in TEAM_ITEMS} for r in ("A", "B")}}
+    first, second = task7.team_sheets(TEAM_ITEMS)
+    rows = _sheet_rows(first)
+    rows[1][7:], rows[2][7:] = ["5", "5", "5", "5", ""], ["5", "5", "5", "4", "long"]
+    _save_sheet(first, rows)
+    section = "\n".join(task7.team_section(TEAM_ITEMS, ai, task7.team_ratings(TEAM_ITEMS)))
+    assert "| H1 | Biswarup Nandi |" in section and "| 2 of 2 |" in section and "| 0 of 2 |" in section
+    assert "Not complete" in section
+    rows = _sheet_rows(second)
+    rows[1][7:], rows[2][7:] = ["5", "5", "5", "5", ""], ["3", "5", "5", "4", "the fee comes after the slot"]
+    _save_sheet(second, rows)
+    section = "\n".join(task7.team_section(TEAM_ITEMS, ai, task7.team_ratings(TEAM_ITEMS)))
+    assert "Not complete" not in section
+    assert "| Correctness and grounding | 5.00 (0.00) | 4.00 (1.41) | 4.50 (0.71) |" in section
+    assert "| 1/2 (50%); 1/2 (50%); 0.00 | 5.00 | -0.50 | 2/2 (100%) |" in section
+    assert "| S02 | MA-01 T1 | 5 / 5 / 5 / 4 | 3 / 5 / 5 / 4 | long | the fee comes after the slot |" in section
 
 
 # ------------------------------------------------------------------------------------------------ Task 4: memory
