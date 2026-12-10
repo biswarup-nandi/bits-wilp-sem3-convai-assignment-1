@@ -7,7 +7,7 @@
 - Subhendu De, 2025AA05132 (team leader)
 - Biswarup Nandi, 2025AA05115
 - Tamojit Bose, 2025AA05684
-- Debasis Ghosh, 2025AA05115
+- Debasis Ghosh, 2025AA05806
 
 | Item | Value |
 |---|---|
