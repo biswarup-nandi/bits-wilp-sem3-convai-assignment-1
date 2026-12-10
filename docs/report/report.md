@@ -399,7 +399,7 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 - **Small samples:** 46 cases, one run per configuration, so several comparisons show a direction, not a significant difference (3(c)).
 - **A forgotten value can stay in RAM:** the prefix cache [16] keeps earlier prompts' KV states until the process ends (never on disk or in the log).
 - **AI judgments:** both 7(a) raters are AI (rater A also helped build the fixes), and the `must_include` facts were judged once with an AI assistant.
-- **Process:** the plan's freeze tag `test-plan-v1.0` was not created (the test files are unchanged since `b5801a7`, and their hashes are in every run header); the runs of Tasks 1-6 and the final runs started from uncommitted work (the final runs' code, `8d5977a1dca5`, is in commit `66f1280`), and Task 2's logs predate the code hash (Appendix E); the runs were made on two local machines, not on BITS Prayogshala (Appendix F).
+- **Process:** the plan's freeze tag `test-plan-v1.0` was not created (the test files are unchanged since `b5801a7`, and their hashes are in every run header); the runs of Tasks 1-6 and the final runs started from uncommitted work (the final runs' code is identified by its hash, `8d5977a1dca5`, until it is committed), and Task 2's logs predate the code hash (Appendix E); the runs were made on two local machines; the tests and three scenarios also ran on BITS Prayogshala (Appendix F).
 
 ## 9. Contribution matrix and AI assistance
 
@@ -420,7 +420,7 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 
 ## Appendix A. Evidence scenarios (Task 7(c))
 
-The console output saved during the runs, quoted with its file and line numbers and with personal details masked as in the log. C1-C5 and C8 come from the final run, C6 and C7 from the Task 4 journey (one process per session, each on its own date), and C9 from the Task 6 scenario run.
+The console output saved during the runs, quoted with its file and line numbers and with personal details masked as in the log. C1-C5 and C8 come from the final run, C6 and C7 from the Task 4 journey (one process per session, each on its own date), and C9 from the Task 6 scenario run. Figures A.2 to A.4, at the end of this appendix, show the three scenarios the brief requires run again on BITS Prayogshala (Appendix F).
 
 <img src="../figures/task1_ms01_console.png" alt="Figure A.1: console output of MS-01" width="100%">
 
@@ -627,6 +627,22 @@ run run-20261208-164324 -> E:\CodeWorkspace\WILP-AIML\Semester 03\Conv AI\Assign
   database changes: + BK-0008 CLUBHOUSE 2026-12-12 EVENING CONFIRMED
 ```
 <!-- /include -->
+
+### The three required scenarios on BITS Prayogshala
+
+On 10 December 2026 the three scenarios the brief requires were run again in the BITS Prayogshala GPU lab session of Appendix F, on the final code (commit `1eb6a21`) with the same model in float32 on the NVIDIA A40 (with the lab's torch 2.8.0 for CUDA, where the local runs used torch 2.15.0 on the CPU), each as its own program run. The log is [`logs/prayogshala_runs.jsonl`](../../logs/prayogshala_runs.jsonl) (four runs, unedited) and the console output [`logs/prayogshala_console.txt`](../../logs/prayogshala_console.txt); both were downloaded from the lab unchanged. Each screenshot shows the console output, then two lines read back from that log: the run header (run ID, commit, code hash, model, dtype and device) and, in Figure A.3, the tool attempts. MS-01 and FT-04 ran with the final run's random faults (P1, seed 121); their replies are word for word those of C1 and C3, with the same token counts and the same faults.
+
+<img src="../figures/prayogshala/a2_ms01_confirmation.png" alt="Figure A.2: confirmation before a change, MS-01 on BITS Prayogshala" width="100%">
+
+*Figure A.2. Confirmation before a change (MS-01) on BITS Prayogshala: the question names the slot and the fee, and the booking BK-0008 is made only after "Yes, go ahead". The last lines repeat the command from the shell history. Lines 1-10 of [`prayogshala_console.txt`](../../logs/prayogshala_console.txt); the turns took 20.8 s and 8.0 s on the A40, against 245.5 s and 92.2 s for the same turns on the i9 CPU (C1).*
+
+<img src="../figures/prayogshala/a3_ft04_recovery.png" alt="Figure A.3: recovery from a failure, FT-04 on BITS Prayogshala" width="100%">
+
+*Figure A.3. Recovery from a failure (FT-04) on BITS Prayogshala: the first `book_amenity` attempt is saved but its acknowledgement is lost (`LOST_ACK`); the retry with the same key replays the saved booking, so the database gains one booking (BK-0008), as in C3. Lines 11-20 of [`prayogshala_console.txt`](../../logs/prayogshala_console.txt).*
+
+<img src="../figures/prayogshala/a4_rcs2_memory_after_restart.png" alt="Figure A.4: memory after a restart, RC-S2 on BITS Prayogshala" width="100%">
+
+*Figure A.4. Memory after a restart (RC-S2, 8 December) on BITS Prayogshala, in a new process (`--continue`) after RC-S1 (1 December, lines 21-72 of [`prayogshala_console.txt`](../../logs/prayogshala_console.txt)): the assistant recalls the 1 December complaint C-0004 and its fix, asks before changing the saved evening preference to the morning, books the 19th in the new slot (BK-0010) and saves the work email. Lines 73-97. Three of the seven replies are word for word those of C6; the other four state the same facts in other words (C6 ran the Task 4 code in bfloat16).*
 
 ## Appendix B. Test results of the final system, per case
 
@@ -1123,6 +1139,7 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 | `final_p0_runs.jsonl` | 1 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `final_p0_stopped_runs.jsonl` | 1 | aed56c72eb2f | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `final_p1_runs.jsonl` | 1 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
+| `prayogshala_runs.jsonl` | 4 | 6f39af311408 | 1eb6a21 | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
 | `task1_dev_iterations.jsonl` | 3 | - | cfa32c9+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-11-29 |
 | `task1_final_runs.jsonl` | 1 | ade7d92eeac1 | 72679ef | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
 | `task1_runs.jsonl` | 1 | - | cfa32c9+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-11-29 |
@@ -1171,7 +1188,21 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 
 ## Appendix F. BITS Prayogshala screenshots
 
-⟨Team: the brief asks for development and testing on BITS Prayogshala, with screenshots in the report. The runs in this report were made on the two local machines named in "Set-up". Add screenshots of `python test-data/tests/validate_test_data.py`, `python -m pytest tests -q` and a short run (for example `python scripts/run_case.py FAQ-01 MS-01`) on Prayogshala here, each with a caption "Figure F.n. …".⟩
+The runs reported in this document were made on the two local machines named in "Set-up". On 10 December 2026 the final code was checked in a BITS Prayogshala GPU lab session: the repository was cloned from GitHub into the lab's JupyterLab at commit `1eb6a21`, whose code is that of the final runs (code hash `8d5977a1dca5`, computed with the Windows line endings those runs used; [`log_provenance.md`](../log_provenance.md) ties both to the same commit), and the test-data validator and the unit tests were run there (Figures F.2 and F.3). The unit tests use scripted model replies and need no model. The three scenarios the brief requires were then run with the model on the lab's GPU (Figures A.2 to A.4); the reported runs were not repeated. The lab's JupyterLab runs on a RunPod pod, hence the RunPod banner in the terminals. The six screenshots were saved with Chrome DevTools' "Capture screenshot" command and are unedited.
+
+<img src="../figures/prayogshala/f1_portal_session.png" alt="Figure F.1: the BITS Prayogshala GPU lab session" width="100%">
+
+*Figure F.1. The BITS Prayogshala Lab Management Portal during the check: the GPU lab session of CONVERSATIONAL AI - AIMLCZG521, running on an NVIDIA A40. The portal blurs the page behind its session panel.*
+
+<img src="../figures/prayogshala/f2_pod_environment.png" alt="Figure F.2: the lab's terminal: host, commit, Python and GPU" width="100%">
+
+*Figure F.2. A terminal in the lab's JupyterLab (host `a7a9d35fa47d`) at 13:13 UTC (18:43 IST): the repository at commit `1eb6a21`, Python 3.12.3, and `nvidia-smi` showing the NVIDIA A40 with 46,068 MiB. The `groups:` line at the top is printed when the terminal starts.*
+
+<img src="../figures/prayogshala/f3_validator_and_tests.png" alt="Figure F.3: the test-data validator and the unit tests on BITS Prayogshala" width="100%">
+
+*Figure F.3. A second terminal in the same lab, on the same commit: the last nine lines of `python test-data/tests/validate_test_data.py` (the SHA-256 of the five frozen files and "All checks passed."; `tail -n 9` cuts the case counts printed above them) and `python -m pytest tests -q`: 178 passed in 2.61 s.*
+
+The hashes in Figure F.3 are those of the files with LF line endings, as checked out in the lab. The run headers record the same files with Windows (CRLF) line endings, as the logged runs read them: converted to CRLF, the files give exactly the header values (for example `55a6b8ddc1eb…` for `seed_db.json` and `092586c2192e…` for `test_cases.json`), so the lab checked the same test data as the runs.
 
 ## Appendix G. After Task 7: the improvement checklist
 
@@ -1182,7 +1213,7 @@ After Task 7, an examiner-style checklist of 24 issues (SM-01 to SM-24) reviewed
 | SM-01 Final PDF report | This report; `build_report.py` checks the 10-page main body and looks up its numbers | This file | Closed |
 | SM-02 Response-quality review | 7(a) redone on the final run: 46 sampled replies, four criteria, two independent raters (both AI, disclosed) with their agreement. A sheet per team member (Biswarup Nandi, Subhendu De) for the same 46 replies; each rated row is checked against the final log, and the members' means, agreement, low scores and disagreements are added to Appendix C once both sheets are complete | 7(a), Appendix C, `docs/task7_human_ratings/` | Open (team: the two members' scores) |
 | SM-03 Failure analysis with final evidence | F6 fixed, with log lines before and after; F9, found by the final regression, fixed | Table 7.3, Appendix D | Closed |
-| SM-04 Prayogshala proof | Not done: the runs were made on two local machines | Appendix F | Open (team) |
+| SM-04 Prayogshala proof | In a Prayogshala GPU lab session (NVIDIA A40), on commit `1eb6a21`, which holds the final runs' code: the test-data validator, the 178 unit tests, and the three required scenarios with the model on the GPU (`logs/prayogshala_runs.jsonl`); six unedited screenshots. The reported runs stay on the two local machines | Appendices A and F | Closed |
 | SM-05 Evidence scenarios | Console output of the final run for confirmation, failure recovery and memory after a restart, with case IDs and `file:line` | Appendix A | Closed |
 | SM-06 Demo video | A recording plan | `docs/demo_plan.md` | Open (team) |
 | SM-07 Contribution matrix | The inputs from the git history | `docs/contribution_matrix.md`, section 9 | Open (team) |

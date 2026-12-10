@@ -787,6 +787,7 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 | `final_p0_runs.jsonl` | 1 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `final_p0_stopped_runs.jsonl` | 1 | aed56c72eb2f | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `final_p1_runs.jsonl` | 1 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
+| `prayogshala_runs.jsonl` | 4 | 6f39af311408 | 1eb6a21 | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
 | `task1_dev_iterations.jsonl` | 3 | - | cfa32c9+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-11-29 |
 | `task1_final_runs.jsonl` | 1 | ade7d92eeac1 | 72679ef | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
 | `task1_runs.jsonl` | 1 | - | cfa32c9+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-11-29 |

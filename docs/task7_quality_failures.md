@@ -189,7 +189,7 @@ The brief requires three kinds of scenario; the appendix shows nine: the eight t
 
 *Table 7(c). The evidence scenarios. The memory scenarios come from the Task 4 journey, whose sessions ran as separate operating-system processes (its console file has a run header per session). In the final run the journey ran in one process, each session a new `ConversationManager` restored from disk.*
 
-Figure A.1 in the report adds a typeset image of the MS-01 console output of the final Task 1 run.
+Figure A.1 in the report adds a typeset image of the MS-01 console output of the final Task 1 run. Figures A.2 to A.4 show the three required scenarios (MS-01, FT-04, and RC-S2 after RC-S1) run again on the final code on BITS Prayogshala's GPU ([`logs/prayogshala_runs.jsonl`](../logs/prayogshala_runs.jsonl), [`logs/prayogshala_console.txt`](../logs/prayogshala_console.txt)); MS-01 and FT-04 give word for word the replies of C1 and C3.
 
 ## Reproduce
 
@@ -236,7 +236,7 @@ The 7(a) sample depends only on the final log, so `task7_report.py` always draws
 | 7(a) Quality of a sample of replies, on criteria, a scale and a sample size defined and justified | [7(a)](#7a-response-quality), report 7(a) and Appendix C | 46 replies (one per case, drawn by a seeded hash), four criteria, a 1-5 anchored rubric, two raters, mean, spread and agreement, and the same cases before the fixes |
 | 7(b) The most important failures: what went wrong, at which step, how it was fixed, with log lines as proof | [7(b)](#7b-failure-analysis-and-lessons-learned), report Table 7.3 and Appendix D | Nine failures; each proved by quoted `file:line` log lines, before and after its fix |
 | 7(b) What we would do differently, and how we would extend the system | [7(b)](#what-we-would-do-differently), report 7(b) | Four lessons and three extensions, each tied to a failure |
-| 7(c) Screenshots or console output of chosen scenarios, including confirmation before a change, recovery from a failure and memory after a restart | [7(c)](#7c-evidence-appendix-the-scenarios-chosen), report Appendix A | Nine console extracts with their file and line numbers, and Figure A.1 |
+| 7(c) Screenshots or console output of chosen scenarios, including confirmation before a change, recovery from a failure and memory after a restart | [7(c)](#7c-evidence-appendix-the-scenarios-chosen), report Appendix A | Nine console extracts with their file and line numbers, Figure A.1, and Figures A.2 to A.4 (the three required scenarios on BITS Prayogshala) |
 | Variant calculation with all four BITS IDs, GitHub and video links on the first page | Report page 1 | The calculation, the names and the BITS IDs are there (two members share one ID, to be corrected); the video link is for the team |
 | Contribution matrix; AI assistance disclosed | Report section 9 | The matrix's rows are for the team to fill in; AI assistance is disclosed |
 | Known limitations | Report section 8 | |
