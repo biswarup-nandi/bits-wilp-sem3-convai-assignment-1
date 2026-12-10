@@ -740,6 +740,7 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 | `task4_stm_full_runs.jsonl` | 1 | 92c230106fea | 44f54b2+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-12-06 |
 | `task4_stm_summary_runs.jsonl` | 1 | 92c230106fea | 44f54b2+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-12-06 |
 | `task4_stm_window_runs.jsonl` | 1 | 92c230106fea | 44f54b2+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16 | 2026-12-06 |
+| `task5_cache_workload.jsonl` | 6 | 8d5977a1dca5 | 66f1280+uncommitted, facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
 | `task5_dtype_benchmark.jsonl` | 2 | 468432dd4457 | 1798651+uncommitted | Qwen3-4B-Instruct-2507 | bfloat16, float32 | 2026-12-08 |
 | `task5_p1_runs.jsonl` | 1 | 468432dd4457 | 1798651+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
 | `task5_qwen17b_cache_runs.jsonl` | 1 | 468432dd4457 | 1798651+uncommitted | Qwen3-1.7B | float32 | 2026-12-08 |
@@ -752,4 +753,4 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 | `task6_ft_runs.jsonl` | 1 | ade7d92eeac1 | b029117+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
 | `task6_scenario_runs.jsonl` | 9 | ade7d92eeac1 | b029117+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
 | `task7_final_runs.jsonl` | 1 | ade7d92eeac1 | 8203ac8 | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
-| `unseen_nlu_runs.jsonl` | 1 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
+| `unseen_nlu_runs.jsonl` | 2 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
