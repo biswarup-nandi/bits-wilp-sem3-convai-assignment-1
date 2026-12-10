@@ -60,13 +60,13 @@ Turn accuracy (every field right) on the checked output, with 95% Wilson interva
 
 ## On unseen turns (checklist SM-16)
 
-44 unseen labelled turns ([`tests/unseen_nlu_turns.json`](../tests/unseen_nlu_turns.json), written after Task 7, never used to tune anything), each prompt run once with greedy decoding on this machine (float32, no prefix cache), through the same `Understander` and checks. Turn accuracy on the checked output:
+44 unseen labelled turns ([`tests/unseen_nlu_turns.json`](../tests/unseen_nlu_turns.json), written after Task 7, never used to tune anything), each prompt run once with greedy decoding on this machine (float32, no prefix cache), through the same `Understander` and checks. Turn accuracy on the checked output, with 95% Wilson intervals:
 
 | Approach | all | confirmation | missing details | multi ask | out of scope | standard | Latency p50 |
 |---|---|---|---|---|---|---|---|
-| v2 few-shot (in use) | 37/44 | 5/5 | 7/10 | 11/14 | 4/4 | 10/11 | 58.4 s |
-| v2 few-shot + step-by-step | 40/44 | 5/5 | 8/10 | 13/14 | 4/4 | 10/11 | 69.8 s |
-| selective (the rule above) | 38/44 | 5/5 | 7/10 | 12/14 | 4/4 | 10/11 | 62.3 s |
+| v2 few-shot (in use) | 37/44 (0.841 [0.71-0.92]) | 5/5 (1.000 [0.57-1.00]) | 7/10 (0.700 [0.40-0.89]) | 11/14 (0.786 [0.52-0.92]) | 4/4 (1.000 [0.51-1.00]) | 10/11 (0.909 [0.62-0.98]) | 58.4 s |
+| v2 few-shot + step-by-step | 40/44 (0.909 [0.79-0.96]) | 5/5 (1.000 [0.57-1.00]) | 8/10 (0.800 [0.49-0.94]) | 13/14 (0.929 [0.69-0.99]) | 4/4 (1.000 [0.51-1.00]) | 10/11 (0.909 [0.62-0.98]) | 69.8 s |
+| selective (the rule above) | 38/44 (0.864 [0.73-0.94]) | 5/5 (1.000 [0.57-1.00]) | 7/10 (0.700 [0.40-0.89]) | 12/14 (0.857 [0.60-0.96]) | 4/4 (1.000 [0.51-1.00]) | 10/11 (0.909 [0.62-0.98]) | 62.3 s |
 
 Selective against few-shot on these turns: 1 turns only selective right, 0 only few-shot right (exact McNemar p = 1.00). The rule sends 14 of the 44 turns to step-by-step.
 

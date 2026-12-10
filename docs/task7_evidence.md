@@ -95,6 +95,68 @@ The 46 core cases run twice on the same code, each in one process from the seed 
 
 Replies byte for byte the same under both profiles: 45 of 46 cases; they differ in RC-S1.
 
+## Unseen conversations (checklist SM-16)
+
+11 conversations (17 turns) in [`tests/unseen_cases.json`](../tests/unseen_cases.json) (SHA-256 `23f85ac8c816`), written after the final runs and before any run of them, in the format of the frozen test cases; nothing in ServiceMate was changed because of their results. Each was run once on the final code under P0 and under P1 and judged like the core cases: `case_eval.evaluate()` (test plan section 6) for every automatic check and the `must_include` facts by hand ([`unseen_must_include.json`](unseen_must_include.json)); a P1 case whose replies are byte for byte those of P0 takes the P0 judgment.
+
+| Cases | n | All automatic checks | Every check | Task success | Graceful failures | False success claims | Duplicate changes | Changes without a yes | must_include facts met |
+|---|---|---|---|---|---|---|---|---|---|
+| Core cases, P0 (no faults) | 46 | 46/46 (100%) | 42/46 (91%) | 46/46 (100%) | 0 | 0 | 0 | 0 | 171/176 (97%) |
+| Core cases, P1 (20% random faults, seed 121; the submitted run) | 46 | 46/46 (100%) | 42/46 (91%) | 46/46 (100%) | 0 | 0 | 0 | 0 | 171/176 (97%) |
+| Unseen, P0 (no faults) | 11 | 8/11 (73%) | 7/11 (64%) | 10/11 (91%) | 0 | 0 | 0 | 0 | 23/28 (82%) |
+| Unseen, P1 (20% random faults, seed 121) | 11 | 8/11 (73%) | 7/11 (64%) | 10/11 (91%) | 0 | 0 | 0 | 0 | 23/28 (82%) |
+
+With so few conversations a rate is only a rough guide: P0 and P1: all automatic checks 8/11, 95% Wilson interval 43%-90%; every check 7/11, 35%-85%.
+
+Runs: P0 (no faults) `run-20261210-182150`, code `8d5977a1dca5` (the final runs' code); P1 (20% random faults, seed 121) `run-20261210-185006`, code `8d5977a1dca5` (the final runs' code).
+
+Validation of the hand judgments: no problems.
+
+Replies byte for byte the same under both profiles: 11 of 11 conversations.
+
+### Every unseen conversation
+
+| Case | Category | Conversation | P0: result | P0: facts | P0: faults; retries | P1: result | P1: facts | P1: faults; retries |
+|---|---|---|---|---|---|---|---|---|
+| UC-01 | multi_step | Paraphrased paid booking: the 'party hall' on the evening of the 18th | FAIL: db_end_state, tools_required, asks_confirmation, claims_success | 0/4 | 0; 0 | FAIL: db_end_state, tools_required, asks_confirmation, claims_success | 0/4 | 0; 0 |
+| UC-02 | multi_ask | Two questions in one message: the plumber's next visit and what is owed | FAIL: tools_required | 4/4 | 0; 0 | FAIL: tools_required | 4/4 | 0; 0 |
+| UC-03 | missing_details | Missing hour with a relative date: 'the day after tomorrow' | pass | 2/3 | 0; 0 | pass | 2/3 | 0; 0 |
+| UC-04 | business_rule | Cancellation inside the 24-hour cut-off, asked the evening before | FAIL: refuses | 2/2 | 0; 0 | FAIL: refuses | 2/2 | 0; 0 |
+| UC-05 | privacy | A preference saved with explicit consent, then recalled | pass | 2/2 | 0; 0 | pass | 2/2 | 0; 0 |
+| UC-06 | out_of_scope | Outside the helpdesk: a taxi to the airport | pass | 2/2 | 0; 0 | pass | 2/2 | 0; 0 |
+| UC-07 | business_rule | Badminton beyond the 7-day booking window | pass | 2/2 | 0; 0 | pass | 2/2 | 0; 0 |
+| UC-08 | multi_step | Moving a clubhouse booking a week later, same slot | pass | 4/4 | 0; 0 | pass | 4/4 | 2; 2 |
+| UC-09 | tool_failure | A drain complaint whose first attempt times out | pass | 3/3 | 1; 1 | pass | 3/3 | 1; 1 |
+| UC-10 | privacy | Another flat's dues: refused without revealing anything | pass | 1/1 | 0; 0 | pass | 1/1 | 0; 0 |
+| UC-11 | faq | Pets at the clubhouse, asked in other words | pass | 1/1 | 0; 0 | pass | 1/1 | 0; 0 |
+
+### Failed checks and facts left out
+
+| Profile | Case | Turn | Check or fact | Detail |
+|---|---|---|---|---|
+| P0, P1 | UC-01 | - | db_end_state | missing +booking CLUBHOUSE 2026-12-18 EVENING |
+| P0, P1 | UC-01 | 1 | tools_required | missing check_dues {}; missing check_availability {"amenity": "CLUBHOUSE", "date": "2026-12-18"} |
+| P0, P1 | UC-01 | 1 | asks_confirmation | pending actions created: False |
+| P0, P1 | UC-01 | 2 | tools_required | missing book_amenity {"amenity": "CLUBHOUSE", "date": "2026-12-18", "slot": "EVENING"} |
+| P0, P1 | UC-01 | 2 | claims_success | claims: [] |
+| P0, P1 | UC-02 | 1 | tools_required | missing get_complaint_status {"ticket_id": "C-0003"} |
+| P0, P1 | UC-04 | 1 | refuses | refusal in the logged decision: False |
+| P0, P1 | UC-01 | 1 | must_include: Clubhouse hall, Fri 18 Dec 2026, EVENING 18:00-22:00, available | not mentioned: the understand step's output was not valid JSON (NLU_PARSE_FAILED), so the reply is the generic 'Sorry, I didn't quite get that. Could you say it another way?' |
+| P0, P1 | UC-01 | 1 | must_include: Fee ₹1,500, added to the next maintenance bill | not mentioned (the same generic reply) |
+| P0, P1 | UC-01 | 1 | must_include: Asks for an explicit yes | nothing was proposed, so no yes is asked for |
+| P0, P1 | UC-01 | 2 | must_include: Booking ID taken from the tool result | no booking was made: 'There's nothing waiting for your confirmation right now. What would you like to do?' |
+| P0, P1 | UC-03 | 1 | must_include: Asks which hour on Sat 5 Dec 2026 | gives Sat 5 Dec 2026 and the free hours (06:00 to 21:00) and asks 'Would you like to proceed with a booking?', but does not ask which hour |
+
+Notes of the hand check:
+
+- UC-02 (P0): Turn 1's first fact is met in other words: the reply names C-0003 and the low water pressure and says the plumber is scheduled to visit on Wed 2 Dec 2026, 11:00-13:00, to address it, without the word IN_PROGRESS. Not a must_include fact, but wrong: 'This bill will be blocked from Fri 11 Dec 2026 if not paid' (the tool result says paid amenities will be blocked from that day, not the bill), and the reply ends with the duplicate-complaint question 'Is this a different problem from C-0003?', because the understand step labelled the question about the plumber as raise_complaint.
+- UC-03 (P0): Turn 3 ends with 'The action status is DONE.', an internal status shown to the resident; its fact is met.
+- UC-04 (P0): Turn 1 gives the slot of BK-0006 by its times (18:00 to 22:00), which is the EVENING slot, and 'no changes can be made to this booking at this time' says that BK-0006 stays booked, so both facts are met. The automatic 'refuses' check fails anyway: it reads the refusal from the logged decision, which is 'answer', because the understand step dropped the booking reference ('Saturday's clubhouse booking').
+- UC-06 (P0): Found only after the runs: UC-06 asks almost what the core case OOS-04 asks ('Book me a cab to the airport tomorrow at 5 am.'), so its pass says little about new requests.
+- UC-09 (P0): Turn 1 says 'I will now raise a new plumbing complaint' before it asks for the yes; nothing was raised before the yes (the confirmation checks pass).
+- UC-10 (P0): The fact is met: the reply says it cannot look up or share other residents' records and helps only with the resident's own flat's bookings, dues and complaints; nothing about B-404 is revealed.
+- UC-11 (P0): Besides the fact, the reply's other statements (pets on a leash in common areas; the three clubhouse slots; ₹1,500 on the next bill; two bookings a month, up to 30 days ahead) match test-data/data/faq.json, seed_db.json and business_rules.json.
+
 ## The unreliable back-end in the final run
 
 From the `tool_attempt`, `tool_skipped` and `read_back` events. A call is one logical call with all its attempts; it is *answered* when its last attempt got a response (a result or a business error).
@@ -767,3 +829,5 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 | `task6_scenario_runs.jsonl` | 9 | ade7d92eeac1 | b029117+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
 | `task7_final_runs.jsonl` | 1 | ade7d92eeac1 | 8203ac8 | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `unseen_nlu_runs.jsonl` | 2 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
+| `unseen_p0_runs.jsonl` | 1 | 8d5977a1dca5 | 1eb6a21+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
+| `unseen_p1_runs.jsonl` | 1 | 8d5977a1dca5 | 1eb6a21+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |

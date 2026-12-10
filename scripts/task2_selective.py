@@ -98,7 +98,8 @@ def unseen_section() -> list[str]:
         for s in subsets:
             ids = [i for i in turns if s == "all" or items[i]["nlu"]["subset"] == s]
             right = sum(get(approach, i)["checked_score"]["turn_correct"] for i in ids)
-            cells.append(f"{right}/{len(ids)}")
+            lo, hi = wilson(right, len(ids))
+            cells.append(f"{right}/{len(ids)} ({right / len(ids):.3f} [{lo:.2f}-{hi:.2f}])")
         lat = [get(approach, i)["latency_ms"] / 1000 for i in turns]
         cells.append(f"{statistics.median(lat):.1f} s")
         rows.append(cells)
@@ -113,7 +114,7 @@ def unseen_section() -> list[str]:
     out += [f"{len(turns)} unseen labelled turns ([`tests/unseen_nlu_turns.json`](../tests/unseen_nlu_turns.json), "
             "written after Task 7, never used to tune anything), each prompt run once with greedy decoding on this "
             "machine (float32, no prefix cache), through the same `Understander` and checks. Turn accuracy on the "
-            "checked output:", "",
+            "checked output, with 95% Wilson intervals:", "",
             table(["Approach"] + [s.replace("_", " ") for s in subsets] + ["Latency p50"], rows), "",
             f"Selective against few-shot on these turns: {b} turns only selective right, {c} only few-shot right "
             f"(exact McNemar p = {mcnemar(b, c):.2f}). The rule sends "

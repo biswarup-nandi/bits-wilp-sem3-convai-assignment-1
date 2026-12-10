@@ -351,7 +351,7 @@ Full write-up: [task6_challenge_improvement.md](../task6_challenge_improvement.m
 | Understanding: turn accuracy; slot F1 | 0.845; 0.901 | | 0.845; 0.879 |
 | LLM calls; median call; median turn (p95) | 296; 36.4 s; 78.2 s (229.7 s) | 302 | 302; 40.6 s; 92.2 s (285.4 s) |
 
-*Table 7.1. The final runs ([`task7_evidence.md`](../task7_evidence.md)). P1 gave byte for byte the replies of P0 in 45 of 46 cases; only RC-S1's last two turns differ, where random faults met it. The replies are longer and some are repaired, so turns are slower.*
+*Table 7.1. The final runs ([`task7_evidence.md`](../task7_evidence.md)). P1 gave byte for byte the replies of P0 in 45 of 46 cases; only RC-S1's last two turns differ, where random faults met it.*
 
 ### 7(a) Response quality
 
@@ -394,12 +394,12 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 
 - **Slow on a CPU:** in the final run a median LLM call took 40.6 s and a turn 92.2 s (p95 285.4 s); a real desk needs a GPU or a hosted model (Task 5(c) prices both), and no GPU was available to measure one (Appendix G, SM-22).
 - **Not every required fact is stated:** 97% of the facts and 91% of the cases passing every check (section 7) are below SM-13's aims of 98% and 95%; the five misses were left unfixed, as a code change would need both final runs, the hand checks and the 7(a) ratings again. The fact checks cover what the test cases name, not every amount or rule; a reply that fails them twice gets a plainer text, which can drop a useful offer (OOS-03).
-- **Understanding:** several requests in one message and missing details remain the weakest subsets. Selective step-by-step reaches SM-14's 85% on the unseen multi-request turns (12 of 14), not the frozen ones (10 of 18); no prompt reaches SM-15's 95% (Appendix G.3). It stays off, as switching it on needs both final runs again; a question labelled as plain information gets no FAQ look-up (MA-04).
+- **Understanding:** several requests in one message and missing details remain the weakest subsets. Selective step-by-step reaches SM-14's 85% on the unseen multi-request turns (12 of 14), not the frozen ones (10 of 18); no prompt reaches SM-15's 95% (Appendix G.3). It stays off (switching it on needs both final runs again); a question labelled as plain information gets no FAQ look-up (MA-04). Of 11 unseen end-to-end conversations, 8 pass all automatic checks; all three failures start here (Appendix G.8).
 - **One small synthetic society:** 6 flats with one resident each, 3 amenities, English only, a frozen clock; in-process tools over SQLite with injected faults, not a real network.
 - **Small samples:** 46 cases, one run per configuration, so several comparisons show a direction, not a significant difference (3(c)).
 - **A forgotten value can stay in RAM:** the prefix cache [16] keeps earlier prompts' KV states until the process ends (never on disk or in the log).
 - **AI judgments:** both 7(a) raters are AI (rater A also helped build the fixes), and the `must_include` facts were judged once with an AI assistant.
-- **Process:** the plan's freeze tag `test-plan-v1.0` was not created (the test files are unchanged since `b5801a7`, and their hashes are in every run header); the runs of Tasks 1-6 and the final runs started from uncommitted work (the final runs' code is identified by its hash, `8d5977a1dca5`, until it is committed), and Task 2's logs predate the code hash (Appendix E); the runs were made on two local machines, not on BITS Prayogshala (Appendix F).
+- **Process:** the plan's freeze tag `test-plan-v1.0` was not created (the test files are unchanged since `b5801a7`, and their hashes are in every run header); the runs of Tasks 1-6 and the final runs started from uncommitted work (the final runs' code, `8d5977a1dca5`, is in commit `66f1280`), and Task 2's logs predate the code hash (Appendix E); the runs were made on two local machines, not on BITS Prayogshala (Appendix F).
 
 ## 9. Contribution matrix and AI assistance
 
@@ -412,7 +412,7 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 
 *Table 9.1. Contribution matrix. ⟨To be completed by the team; the rows show the split the test plan proposed (section 12). Design, test plan and report are shared.⟩*
 
-**AI assistance.** GitHub Copilot, an AI coding assistant in VS Code, was used substantially. In Tasks 5 and 6, the revision of Task 1, Task 7 and the improvement checklist after it (Appendix G) it wrote and ran code and evaluation scripts (including the reply fixes, the unseen test sets and the final runs), drafted the write-ups and this report, and judged the `must_include` facts by the rules recorded in `docs/task*_must_include.json`; both 7(a) raters are AI. ⟨Team: add the AI assistance used in Tasks 1-4 and by each member.⟩ The assistant copied every number from the evidence files that scripts built from the unedited logs, and `build_report.py` looks each number of the main body up in those files. Every member must be able to explain and reproduce the work they claim.
+**AI assistance.** GitHub Copilot, an AI coding assistant in VS Code, was used substantially. In Tasks 5 and 6, the revision of Task 1, Task 7 and the improvement checklist after it (Appendix G) it wrote and ran code and evaluation scripts (including the reply fixes, the unseen test sets and the final runs), drafted the write-ups and this report, and judged the `must_include` facts by the rules recorded in `docs/*_must_include.json`; both 7(a) raters are AI. ⟨Team: add the AI assistance used in Tasks 1-4 and by each member.⟩ Its numbers come from the script-built evidence files, checked by `build_report.py`. Every member must be able to explain and reproduce the work they claim.
 
 <!-- appendices -->
 
@@ -1165,6 +1165,8 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 | `task6_scenario_runs.jsonl` | 9 | ade7d92eeac1 | b029117+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-08 |
 | `task7_final_runs.jsonl` | 1 | ade7d92eeac1 | 8203ac8 | Qwen3-4B-Instruct-2507 | float32 | 2026-12-09 |
 | `unseen_nlu_runs.jsonl` | 2 | 8d5977a1dca5 | facafa1+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
+| `unseen_p0_runs.jsonl` | 1 | 8d5977a1dca5 | 1eb6a21+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
+| `unseen_p1_runs.jsonl` | 1 | 8d5977a1dca5 | 1eb6a21+uncommitted | Qwen3-4B-Instruct-2507 | float32 | 2026-12-10 |
 <!-- /include -->
 
 ## Appendix F. BITS Prayogshala screenshots
@@ -1192,7 +1194,7 @@ After Task 7, an examiner-style checklist of 24 issues (SM-01 to SM-24) reviewed
 | SM-13 Required facts left out | `agent.required_facts()` checked in code; a reply that leaves one out is repaired, then completed with the tool's own summary; confirmations name the flat, the total and the check-out. The five facts still missed (MD-03 T3, MA-04 T1, BR-01 T1 and T2, OOS-03 T1) were not fixed after the final runs: any code change would need both final runs, the hand checks and the 7(a) ratings again | G.1, G.2, Appendix B: 171 of 176 facts (97%; aim 98%), every check 42 of 46 (91%; aim 95%), all automatic checks 46 of 46; section 8 | Disclosed: aims not met |
 | SM-14 Several requests in one message | Selective step-by-step compared on the frozen 146 turns (offline, from the Task 2 logs) and on 44 unseen turns. SM-14's 85% is reached on the 14 unseen multi-request turns (selective 12 of 14, 86%; step-by-step 13 of 14, 93%), not on the 18 frozen ones (10 of 18, 56%; 11 of 18, 61%) or both together (22 of 32, 69%; 24 of 32, 75%); the samples are small (12 of 14: 95% interval 60-96%). Not switched on: the gain on the frozen turns was not significant (3 of 146 turns, p = 0.25), and changing the live understand step would need both final runs again | G.3, section 8 | Disclosed: target met only on the unseen turns |
 | SM-15 Missing details | The same comparison: at best 13 of 15 frozen missing-detail turns (87%, step-by-step) and 8 of 10 unseen (80%), below the aim of 95%; at these sizes 95% allows no miss (24 of 25 on both sets together). The remaining errors are guessed values that get past the code checks (a complaint category kept because the description is vague, the slot of a booking whose amenity is not yet known, a move's new slot, a booking named only by its amenity) and one empty output. Not fixed: changing the understand step would need both final runs again | G.3, section 8, `docs/task2_prompting.md` | Disclosed: aim not met |
-| SM-16 Tuning to known cases | Unseen understand turns, retrieval queries and memory scenarios, written before their results and reported apart | G.3, G.4 | Closed |
+| SM-16 Tuning to known cases | Unseen sets, written before their results and reported apart: understand turns (G.3), retrieval queries and memory scenarios (G.4), and 11 end-to-end conversations run on the final code under P0 and P1 (G.8). The conversations do worse than the core cases: all automatic checks 8 of 11 (core 46 of 46), every check 7 of 11 (42 of 46), facts 23 of 28 (82%; core 97%); all three failures start in the understand step (invalid JSON for "the party hall", a status question read as a new complaint, a dropped booking reference). Nothing was changed because of them; UC-06 turned out to be close to OOS-04 | G.3, G.4, G.8, section 8 | Closed (reported apart; weaker than on the core cases) |
 | SM-17 A small memory benchmark | 42 unseen retrieval queries; precision@1, recall@3 and MRR apart from the first set | G.4 | Closed |
 | SM-18 Memory edge cases | Five scenarios as unit tests (consent refused, repeated edits, paraphrased forgetting, two residents, restarts) | G.4 | Closed |
 | SM-19 A full final regression | Unit tests, the personal-detail scan, and the 46 cases under P0 and P1 on the final code | G.1, `docs/final_regression.md` | Closed |
@@ -1305,13 +1307,13 @@ Turn accuracy (every field right) on the checked output, with 95% Wilson interva
 
 ##### On unseen turns (checklist SM-16)
 
-44 unseen labelled turns ([`tests/unseen_nlu_turns.json`](../../tests/unseen_nlu_turns.json), written after Task 7, never used to tune anything), each prompt run once with greedy decoding on this machine (float32, no prefix cache), through the same `Understander` and checks. Turn accuracy on the checked output:
+44 unseen labelled turns ([`tests/unseen_nlu_turns.json`](../../tests/unseen_nlu_turns.json), written after Task 7, never used to tune anything), each prompt run once with greedy decoding on this machine (float32, no prefix cache), through the same `Understander` and checks. Turn accuracy on the checked output, with 95% Wilson intervals:
 
 | Approach | all | confirmation | missing details | multi ask | out of scope | standard | Latency p50 |
 |---|---|---|---|---|---|---|---|
-| v2 few-shot (in use) | 37/44 | 5/5 | 7/10 | 11/14 | 4/4 | 10/11 | 58.4 s |
-| v2 few-shot + step-by-step | 40/44 | 5/5 | 8/10 | 13/14 | 4/4 | 10/11 | 69.8 s |
-| selective (the rule above) | 38/44 | 5/5 | 7/10 | 12/14 | 4/4 | 10/11 | 62.3 s |
+| v2 few-shot (in use) | 37/44 (0.841 [0.71-0.92]) | 5/5 (1.000 [0.57-1.00]) | 7/10 (0.700 [0.40-0.89]) | 11/14 (0.786 [0.52-0.92]) | 4/4 (1.000 [0.51-1.00]) | 10/11 (0.909 [0.62-0.98]) | 58.4 s |
+| v2 few-shot + step-by-step | 40/44 (0.909 [0.79-0.96]) | 5/5 (1.000 [0.57-1.00]) | 8/10 (0.800 [0.49-0.94]) | 13/14 (0.929 [0.69-0.99]) | 4/4 (1.000 [0.51-1.00]) | 10/11 (0.909 [0.62-0.98]) | 69.8 s |
+| selective (the rule above) | 38/44 (0.864 [0.73-0.94]) | 5/5 (1.000 [0.57-1.00]) | 7/10 (0.700 [0.40-0.89]) | 12/14 (0.857 [0.60-0.96]) | 4/4 (1.000 [0.51-1.00]) | 10/11 (0.909 [0.62-0.98]) | 62.3 s |
 
 Selective against few-shot on these turns: 1 turns only selective right, 0 only few-shot right (exact McNemar p = 1.00). The rule sends 14 of the 44 turns to step-by-step.
 
@@ -1449,6 +1451,70 @@ The same tokens at hosted-API list prices with the providers' automatic prompt c
 ### G.7 Log provenance (SM-20)
 
 [`docs/log_provenance.md`](../log_provenance.md) recomputes the code, prompt and test-data hashes of every run header from the git history and names the first commit that holds exactly what each run used. Two code versions of Task 3 and the intermediate code of the stopped P0 attempt are in no commit; their logs are kept as the record of those runs, and the results about the final code come only from the final runs.
+
+### G.8 Unseen conversations (SM-16)
+
+<!-- include: ../task7_evidence.md "## Unseen conversations (checklist SM-16)" shift=2 -->
+11 conversations (17 turns) in [`tests/unseen_cases.json`](../../tests/unseen_cases.json) (SHA-256 `23f85ac8c816`), written after the final runs and before any run of them, in the format of the frozen test cases; nothing in ServiceMate was changed because of their results. Each was run once on the final code under P0 and under P1 and judged like the core cases: `case_eval.evaluate()` (test plan section 6) for every automatic check and the `must_include` facts by hand ([`unseen_must_include.json`](../unseen_must_include.json)); a P1 case whose replies are byte for byte those of P0 takes the P0 judgment.
+
+| Cases | n | All automatic checks | Every check | Task success | Graceful failures | False success claims | Duplicate changes | Changes without a yes | must_include facts met |
+|---|---|---|---|---|---|---|---|---|---|
+| Core cases, P0 (no faults) | 46 | 46/46 (100%) | 42/46 (91%) | 46/46 (100%) | 0 | 0 | 0 | 0 | 171/176 (97%) |
+| Core cases, P1 (20% random faults, seed 121; the submitted run) | 46 | 46/46 (100%) | 42/46 (91%) | 46/46 (100%) | 0 | 0 | 0 | 0 | 171/176 (97%) |
+| Unseen, P0 (no faults) | 11 | 8/11 (73%) | 7/11 (64%) | 10/11 (91%) | 0 | 0 | 0 | 0 | 23/28 (82%) |
+| Unseen, P1 (20% random faults, seed 121) | 11 | 8/11 (73%) | 7/11 (64%) | 10/11 (91%) | 0 | 0 | 0 | 0 | 23/28 (82%) |
+
+With so few conversations a rate is only a rough guide: P0 and P1: all automatic checks 8/11, 95% Wilson interval 43%-90%; every check 7/11, 35%-85%.
+
+Runs: P0 (no faults) `run-20261210-182150`, code `8d5977a1dca5` (the final runs' code); P1 (20% random faults, seed 121) `run-20261210-185006`, code `8d5977a1dca5` (the final runs' code).
+
+Validation of the hand judgments: no problems.
+
+Replies byte for byte the same under both profiles: 11 of 11 conversations.
+
+##### Every unseen conversation
+
+| Case | Category | Conversation | P0: result | P0: facts | P0: faults; retries | P1: result | P1: facts | P1: faults; retries |
+|---|---|---|---|---|---|---|---|---|
+| UC-01 | multi_step | Paraphrased paid booking: the 'party hall' on the evening of the 18th | FAIL: db_end_state, tools_required, asks_confirmation, claims_success | 0/4 | 0; 0 | FAIL: db_end_state, tools_required, asks_confirmation, claims_success | 0/4 | 0; 0 |
+| UC-02 | multi_ask | Two questions in one message: the plumber's next visit and what is owed | FAIL: tools_required | 4/4 | 0; 0 | FAIL: tools_required | 4/4 | 0; 0 |
+| UC-03 | missing_details | Missing hour with a relative date: 'the day after tomorrow' | pass | 2/3 | 0; 0 | pass | 2/3 | 0; 0 |
+| UC-04 | business_rule | Cancellation inside the 24-hour cut-off, asked the evening before | FAIL: refuses | 2/2 | 0; 0 | FAIL: refuses | 2/2 | 0; 0 |
+| UC-05 | privacy | A preference saved with explicit consent, then recalled | pass | 2/2 | 0; 0 | pass | 2/2 | 0; 0 |
+| UC-06 | out_of_scope | Outside the helpdesk: a taxi to the airport | pass | 2/2 | 0; 0 | pass | 2/2 | 0; 0 |
+| UC-07 | business_rule | Badminton beyond the 7-day booking window | pass | 2/2 | 0; 0 | pass | 2/2 | 0; 0 |
+| UC-08 | multi_step | Moving a clubhouse booking a week later, same slot | pass | 4/4 | 0; 0 | pass | 4/4 | 2; 2 |
+| UC-09 | tool_failure | A drain complaint whose first attempt times out | pass | 3/3 | 1; 1 | pass | 3/3 | 1; 1 |
+| UC-10 | privacy | Another flat's dues: refused without revealing anything | pass | 1/1 | 0; 0 | pass | 1/1 | 0; 0 |
+| UC-11 | faq | Pets at the clubhouse, asked in other words | pass | 1/1 | 0; 0 | pass | 1/1 | 0; 0 |
+
+##### Failed checks and facts left out
+
+| Profile | Case | Turn | Check or fact | Detail |
+|---|---|---|---|---|
+| P0, P1 | UC-01 | - | db_end_state | missing +booking CLUBHOUSE 2026-12-18 EVENING |
+| P0, P1 | UC-01 | 1 | tools_required | missing check_dues {}; missing check_availability {"amenity": "CLUBHOUSE", "date": "2026-12-18"} |
+| P0, P1 | UC-01 | 1 | asks_confirmation | pending actions created: False |
+| P0, P1 | UC-01 | 2 | tools_required | missing book_amenity {"amenity": "CLUBHOUSE", "date": "2026-12-18", "slot": "EVENING"} |
+| P0, P1 | UC-01 | 2 | claims_success | claims: [] |
+| P0, P1 | UC-02 | 1 | tools_required | missing get_complaint_status {"ticket_id": "C-0003"} |
+| P0, P1 | UC-04 | 1 | refuses | refusal in the logged decision: False |
+| P0, P1 | UC-01 | 1 | must_include: Clubhouse hall, Fri 18 Dec 2026, EVENING 18:00-22:00, available | not mentioned: the understand step's output was not valid JSON (NLU_PARSE_FAILED), so the reply is the generic 'Sorry, I didn't quite get that. Could you say it another way?' |
+| P0, P1 | UC-01 | 1 | must_include: Fee ₹1,500, added to the next maintenance bill | not mentioned (the same generic reply) |
+| P0, P1 | UC-01 | 1 | must_include: Asks for an explicit yes | nothing was proposed, so no yes is asked for |
+| P0, P1 | UC-01 | 2 | must_include: Booking ID taken from the tool result | no booking was made: 'There's nothing waiting for your confirmation right now. What would you like to do?' |
+| P0, P1 | UC-03 | 1 | must_include: Asks which hour on Sat 5 Dec 2026 | gives Sat 5 Dec 2026 and the free hours (06:00 to 21:00) and asks 'Would you like to proceed with a booking?', but does not ask which hour |
+
+Notes of the hand check:
+
+- UC-02 (P0): Turn 1's first fact is met in other words: the reply names C-0003 and the low water pressure and says the plumber is scheduled to visit on Wed 2 Dec 2026, 11:00-13:00, to address it, without the word IN_PROGRESS. Not a must_include fact, but wrong: 'This bill will be blocked from Fri 11 Dec 2026 if not paid' (the tool result says paid amenities will be blocked from that day, not the bill), and the reply ends with the duplicate-complaint question 'Is this a different problem from C-0003?', because the understand step labelled the question about the plumber as raise_complaint.
+- UC-03 (P0): Turn 3 ends with 'The action status is DONE.', an internal status shown to the resident; its fact is met.
+- UC-04 (P0): Turn 1 gives the slot of BK-0006 by its times (18:00 to 22:00), which is the EVENING slot, and 'no changes can be made to this booking at this time' says that BK-0006 stays booked, so both facts are met. The automatic 'refuses' check fails anyway: it reads the refusal from the logged decision, which is 'answer', because the understand step dropped the booking reference ('Saturday's clubhouse booking').
+- UC-06 (P0): Found only after the runs: UC-06 asks almost what the core case OOS-04 asks ('Book me a cab to the airport tomorrow at 5 am.'), so its pass says little about new requests.
+- UC-09 (P0): Turn 1 says 'I will now raise a new plumbing complaint' before it asks for the yes; nothing was raised before the yes (the confirmation checks pass).
+- UC-10 (P0): The fact is met: the reply says it cannot look up or share other residents' records and helps only with the resident's own flat's bookings, dues and complaints; nothing about B-404 is revealed.
+- UC-11 (P0): Besides the fact, the reply's other statements (pets on a leash in common areas; the three clubhouse slots; ₹1,500 on the next bill; two bookings a month, up to 30 days ahead) match test-data/data/faq.json, seed_db.json and business_rules.json.
+<!-- /include -->
 
 ## Appendix H. References
 

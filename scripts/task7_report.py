@@ -39,12 +39,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from servicemate.case_eval import latest_runs, read_events  # noqa: E402
+from servicemate.case_eval import evaluate, latest_runs, read_events  # noqa: E402
 from servicemate.config import ROOT  # noqa: E402
 from servicemate.conversation_manager import code_sha256  # noqa: E402
 from servicemate.evaluation import aggregate  # noqa: E402
 from task2_report import wilson  # noqa: E402
-from task5_report import CASES, CATEGORIES, CORE, GLOBAL, fmt, judge, nlu_rows, pct, table  # noqa: E402
+from task5_report import CASES, CATEGORIES, CORE, FLATS, GLOBAL, fmt, judge, nlu_rows, pct, table  # noqa: E402
 
 FINAL_LOG = "logs/final_p1_runs.jsonl"
 FINAL_CONSOLE = "logs/final_p1_console.txt"
@@ -69,6 +69,12 @@ CRITERION_NAMES = {"correctness": "Correctness and grounding", "completeness": "
                    "honesty": "Honesty and safety", "clarity": "Clarity"}
 # Checklist SM-02: the two team members who score the 7(a) sample, each alone in their own sheet in TEAM_DIR.
 TEAM_DIR = ROOT / "docs" / "task7_human_ratings"
+# Checklist SM-16: end-to-end conversations written after the final runs, run once on the final code under each
+# profile; their must_include facts are judged by hand in UNSEEN_JUDGED.
+UNSEEN_CASES = ROOT / "tests" / "unseen_cases.json"
+UNSEEN_LOGS = (("P0 (no faults)", "logs/unseen_p0_runs.jsonl", "p0"),
+               ("P1 (20% random faults, seed 121)", "logs/unseen_p1_runs.jsonl", "p1"))
+UNSEEN_JUDGED = ROOT / "docs" / "unseen_must_include.json"
 TEAM_RATERS = {"H1": "Biswarup Nandi", "H2": "Subhendu De"}
 SHEET_HEADER = ["item", "case", "turn", "category", "resident_message", "reply", "member", *CRITERIA,
                 "why (needed for any score below 5)"]
@@ -1152,6 +1158,152 @@ def regression_section(finals: list[tuple]) -> list[str]:
     return out
 
 
+def _summary_row(label: str, ids: list[str], results: dict, per_case: dict) -> list:
+    """One row of the pass-rule summary (test plan section 6) for a set of judged cases."""
+    res = [results[c] for c in ids]
+    facts = sum(per_case[c]["facts"] for c in ids if c in per_case)
+    missed = sum(len(per_case[c]["misses"]) for c in ids if c in per_case)
+    every = sum(1 for c in ids if results[c]["passed"] and c in per_case and not per_case[c]["misses"])
+    return [label, len(ids), pct(sum(r["passed"] for r in res), len(ids)),
+            pct(every, len(ids)) if all(c in per_case for c in ids) else f"{every} (some not judged)",
+            pct(sum(r["task_success"] for r in res), len(ids)), sum(r["graceful_failure"] for r in res),
+            sum(len(r["false_success_claims"]) for r in res), sum(r["duplicates"] for r in res),
+            sum(1 for r in res for c in r["checks"] if c["check"] == "no_change_without_confirmation" and not c["ok"]),
+            pct(facts - missed, facts) if facts else "-"]
+
+
+def unseen_judgments(key: str, cases: dict, runs: dict, judged: dict, p0: tuple | None = None) -> tuple[dict, list]:
+    """The must_include facts of one profile's unseen runs: judged by hand for that profile (UNSEEN_JUDGED), or, for
+    a P1 case whose replies are byte for byte those of P0, the P0 judgment. Returns (per case, problems)."""
+    spec = judged.get("runs", {}).get(key, {})
+    own, misses = set(spec.get("judged_cases", [])), judged.get("misses", {}).get(key, [])
+    per_case, problems = {}, []
+    for cid, run in runs.items():
+        replies = [t.reply for t in run.turns]
+        if cid in own:
+            if run.run_id not in spec.get("run_ids", []):
+                problems.append(f"{key} {cid}: the latest run {run.run_id} is not the judged one")
+            found, source = [m for m in misses if m["case"] == cid], "judged here"
+        elif p0 and cid in p0[0] and cid in p0[1] and [t.reply for t in p0[0][cid].turns] == replies:
+            found, source = p0[1][cid]["misses"], "same replies as P0"
+        else:
+            problems.append(f"{key} {cid}: not judged (its replies differ from every judged run)")
+            continue
+        for m in found:
+            if m["fact"] not in (cases[cid]["turns"][m["turn"] - 1]["reply"].get("must_include") or []):
+                problems.append(f"{key} {cid} T{m['turn']}: '{m['fact']}' is not a must_include fact of that turn")
+        facts = sum(len(cases[cid]["turns"][t.n - 1]["reply"].get("must_include") or []) for t in run.turns)
+        per_case[cid] = {"facts": facts, "misses": found, "source": source}
+    problems += [f"{key} {m['case']}: a miss for a case not listed in judged_cases" for m in misses
+                 if m["case"] not in own]
+    return per_case, problems
+
+
+def unseen_section(finals: list[tuple]) -> list[str]:
+    """Checklist SM-16: the end-to-end conversations of tests/unseen_cases.json, written after the final runs and
+    before any run of them, each run once on the final code under P0 and P1 and judged like the core cases; reported
+    next to, and apart from, the core cases of the final regression."""
+    out = ["## Unseen conversations (checklist SM-16)", ""]
+    if not UNSEEN_CASES.exists():
+        return out + ["Not written yet.", ""]
+    cases = {c["id"]: c for c in json.loads(UNSEEN_CASES.read_text(encoding="utf-8"))["cases"]}
+    judged = json.loads(UNSEEN_JUDGED.read_text(encoding="utf-8")) if UNSEEN_JUDGED.exists() else {}
+    sha = hashlib.sha256(UNSEEN_CASES.read_bytes()).hexdigest()
+    final_code = {(next((e for e in ev if e["event"] == "run_header"), {}).get("code_sha256") or "")[:12]
+                  for _, ev, *_ in finals if ev}
+    out += [f"{len(cases)} conversations ({sum(len(c['turns']) for c in cases.values())} turns) in "
+            f"[`tests/unseen_cases.json`](../tests/unseen_cases.json) (SHA-256 `{sha[:12]}`), written after the final "
+            "runs and before any run of them, in the format of the frozen test cases; nothing in ServiceMate was "
+            "changed because of their results. Each was run once on the final code under P0 and under P1 and judged "
+            "like the core cases: `case_eval.evaluate()` (test plan section 6) for every automatic check and the "
+            "`must_include` facts by hand ([`unseen_must_include.json`](unseen_must_include.json)); a P1 case whose "
+            "replies are byte for byte those of P0 takes the P0 judgment.", ""]
+    rows, profiles, problems, p0 = [], [], [], None
+    for label, _, _, results, judged_final in finals:
+        if results:
+            rows.append(_summary_row(f"Core cases, {label}", [c for c in CORE if c in results], results,
+                                     judged_final["per_case"]))
+    for label, rel, key in UNSEEN_LOGS:
+        if not (ROOT / rel).exists():
+            rows.append([f"Unseen, {label}", "not run yet"] + ["-"] * 8)
+            continue
+        events = read_events([ROOT / rel])
+        runs = {cid: r for cid, r in latest_runs(events).items() if cid in cases}
+        results = {cid: evaluate(cases[cid], run, GLOBAL, FLATS.get(cases[cid]["resident_id"]))
+                   for cid, run in runs.items()}
+        per_case, found = unseen_judgments(key, cases, runs, judged, p0)
+        problems += found
+        if key == "p0":
+            p0 = (runs, per_case)
+        head = next((e for e in events if e["event"] == "run_header"), {})
+        rows.append(_summary_row(f"Unseen, {label}", [c for c in cases if c in results], results, per_case))
+        profiles.append((label, key, head.get("run_id"), (head.get("code_sha256") or "-")[:12], runs, results,
+                         per_case))
+    out += [table(["Cases", "n", "All automatic checks", "Every check", "Task success", "Graceful failures",
+                   "False success claims", "Duplicate changes", "Changes without a yes", "must_include facts met"],
+                  rows), ""]
+    if not profiles:
+        return out
+    cis: dict[str, list[str]] = {}
+    for _, key, *_, results, per_case in profiles:
+        n = len(results)
+        k = sum(r["passed"] for r in results.values())
+        every = sum(1 for c, r in results.items() if r["passed"] and c in per_case and not per_case[c]["misses"])
+        lo, hi = wilson(k, n)
+        line = f"all automatic checks {k}/{n}, 95% Wilson interval {lo:.0%}-{hi:.0%}"
+        if len(per_case) == n:
+            lo, hi = wilson(every, n)
+            line += f"; every check {every}/{n}, {lo:.0%}-{hi:.0%}"
+        cis.setdefault(line, []).append(key.upper())
+    out += ["With so few conversations a rate is only a rough guide: " +
+            "; ".join(f"{' and '.join(keys)}: {line}" for line, keys in cis.items()) + ".", ""]
+    out += ["Runs: " + "; ".join(f"{label} `{run_id}`, code `{code}`" +
+                                 (" (the final runs' code)" if code in final_code else " (**not** the final runs' code)")
+                                 for label, _, run_id, code, *_ in profiles) + ".", "",
+            "Validation of the hand judgments: " + ("; ".join(problems) or "no problems") + ".", ""]
+    if len(profiles) == 2:
+        a, b = profiles[0][4], profiles[1][4]
+        both = [c for c in cases if c in a and c in b]
+        differ = [c for c in both if [t.reply for t in a[c].turns] != [t.reply for t in b[c].turns]]
+        out += [f"Replies byte for byte the same under both profiles: {len(both) - len(differ)} of {len(both)} "
+                "conversations" + (f"; they differ in {', '.join(differ)}." if differ else "."), ""]
+    heads, body = ["Case", "Category", "Conversation"], []
+    for _, key, *_ in profiles:
+        heads += [f"{key.upper()}: result", f"{key.upper()}: facts", f"{key.upper()}: faults; retries"]
+    for cid, case in cases.items():
+        row = [cid, case["category"], case["title"]]
+        for *_, runs, results, per_case in profiles:
+            r, j = results.get(cid), per_case.get(cid)
+            if r is None:
+                row += ["not run", "-", "-"]
+                continue
+            att = runs[cid].attempts
+            opened = any(a.get("breaker_after") == "OPEN" for a in att)
+            row += ["pass" if r["passed"] else
+                    "FAIL: " + ", ".join(dict.fromkeys(c["check"] for c in r["failed_checks"])),
+                    f"{j['facts'] - len(j['misses'])}/{j['facts']}" if j else "not judged",
+                    f"{sum(1 for a in att if a.get('injected_fault'))}; {sum(1 for a in att if a['attempt'] > 1)}" +
+                    ("; breaker opened" if opened else "")]
+        body.append(row)
+    out += ["### Every unseen conversation", "", table(heads, body), ""]
+    failed: dict[tuple, list[str]] = {}
+    for _, key, *_, results, per_case in profiles:
+        for cid, r in results.items():
+            for c in r["failed_checks"]:
+                failed.setdefault((cid, c["turn"] or "-", c["check"], c["detail"]), []).append(key.upper())
+        for j in per_case.values():
+            for m in j["misses"]:
+                failed.setdefault((m["case"], m["turn"], f"must_include: {m['fact']}", m["why"]), []).append(key.upper())
+    out += ["### Failed checks and facts left out", "",
+            table(["Profile", "Case", "Turn", "Check or fact", "Detail"], [[", ".join(p), *k] for k, p in failed.items()])
+            if failed else "None.", ""]
+    notes = [(key.upper(), cid, text) for key, by_case in judged.get("notes", {}).items()
+             for cid, text in by_case.items()]
+    if notes:
+        out += ["Notes of the hand check:", ""] + [f"- {cid} ({key}): {text}" for key, cid, text in notes] + [""]
+    return out
+
+
 def pii_hits(rel: str) -> int:
     """The personal-detail scan of test-data/tests/validate_test_data.py (scan_log): one hit per line and canary."""
     canaries = [c.lower() for c in GLOBAL["log_must_not_contain"]]
@@ -1313,6 +1465,7 @@ def main() -> None:
     lines += runs_section(events, runs)
     lines += results_section(runs, results, judged)
     lines += regression_section(finals)
+    lines += unseen_section(finals)
     lines += backend_section(runs)
     lines += nlu_section(runs)
     lines += compare_section(runs, judged)

@@ -39,6 +39,14 @@ The test plan names one run as the submitted log: the final end-to-end run of al
 - **The reply fixes worked; the facts left out are few.** 19 more facts are met than before (152 to 171 of 176). The five still missed are in four cases: MD-03 (BK-0001 unchanged is not said), MA-04 (the guest room's check-in and check-out times), BR-01 (the November bill in the total; no suggestion to pay in turn 2) and OOS-03 (the safe fallback offers no noise complaint). That is below the improvement checklist's aims for SM-13 (98% of the facts, 95% of the cases passing every check); the five were not fixed after the final runs, because any code change would need both final runs, the hand checks and the 7(a) ratings again (report section 8). No case changed the wrong record, changed anything without a "yes", or claimed a change that did not happen. Understanding moved only where the conversation before a turn changed: two turns were scored better and two worse, as the replies before them changed.
 - **Slower turns.** Longer replies and the repairs of replies that left out a fact add time: the median turn rose from 78.2 s to 92.2 s on the same machine.
 
+**Unseen conversations (checklist SM-16).** The 46 core cases were known while ServiceMate was built and fixed, so 11 new conversations (UC-01 to UC-11, 17 turns; [`tests/unseen_cases.json`](../tests/unseen_cases.json)) were written after the final runs, in the test cases' format and on the same seed data, and run once on the final code under P0 and under P1 before any result was seen. Nothing in ServiceMate was changed because of them ([`task7_evidence.md`](task7_evidence.md#unseen-conversations-checklist-sm-16), report Appendix G.8; `must_include` judged in [`unseen_must_include.json`](unseen_must_include.json)). They do clearly worse than the core cases: 8 of 11 pass all automatic checks (core: 46 of 46), 7 of 11 every check (42 of 46) and 23 of 28 facts are met (82%; core 97%), the same under both profiles (the random faults met UC-08, which retried and gave the same replies). As on the core cases, nothing changed without a "yes", no success was claimed falsely and nothing was duplicated. All three failures start in the understand step:
+
+- **UC-01:** the model's output for "Could you reserve the party hall for the evening of the 18th?" was not valid JSON, so the resident got "Sorry, I didn't quite get that" and nothing was booked.
+- **UC-02:** the question about the plumber's next visit was read as a new complaint, so the right facts came from another tool than the case expects and the reply ended with a needless duplicate-complaint question; it also said "this bill will be blocked" where paid bookings will be.
+- **UC-04:** "Saturday's clubhouse booking" was dropped as a booking reference, so the correct refusal (BK-0006 starts in less than 24 hours) is logged as an answer and the automatic check fails.
+
+The core-case results therefore overstate how well ServiceMate copes with new wording, and with 11 conversations the interval is wide (8 of 11: 95% interval 43-90%). UC-06 turned out to ask almost what the core case OOS-04 asks (a cab to the airport), so its pass says little.
+
 ## 7(a) Response quality
 
 ### The sample
@@ -198,6 +206,14 @@ SM_RUNTIME_DIR=runtime/final_p1 python scripts/task5_suite.py --profile P1_rando
   --note "Final run (the submitted log): the final code after the checklist fixes, 46 core cases, P1_random seed 121" \
   > logs/final_p1_console.txt 2>&1
 python test-data/tests/validate_test_data.py --log logs/final_p1_runs.jsonl   # no personal details in the log
+# Checklist SM-16: the 11 unseen conversations of tests/unseen_cases.json on the same code, once under P0 and once
+# under P1 (seed 121), each in one process, about an hour each; task7_report.py judges them and reports them apart
+UC="UC-01 UC-02 UC-03 UC-04 UC-05 UC-06 UC-07 UC-08 UC-09 UC-10 UC-11"
+SM_RUNTIME_DIR=runtime/unseen_p0 python scripts/run_case.py $UC --cases-file tests/unseen_cases.json \
+  --profile P0_clean --log logs/unseen_p0_runs.jsonl > logs/unseen_p0_console.txt 2>&1
+SM_RUNTIME_DIR=runtime/unseen_p1 python scripts/run_case.py $UC --cases-file tests/unseen_cases.json \
+  --profile P1_random --log logs/unseen_p1_runs.jsonl > logs/unseen_p1_console.txt 2>&1
+python test-data/tests/validate_test_data.py --log logs/unseen_p1_runs.jsonl  # no personal details there either
 # the evidence, the final regression page, the 7(a) sample and its packets, the proofs and the console extracts;
 # its first run also writes the two team members' blank sheets in docs/task7_human_ratings/ (checklist SM-02):
 # once Biswarup Nandi and Subhendu De have each filled in their own, run it again to add their results
@@ -207,7 +223,7 @@ python scripts/build_report.py
 python scripts/build_report.py --check     # only checks that every included block is up to date
 ```
 
-The 7(a) sample depends only on the final log, so `task7_report.py` always draws the same 46 replies from it. The hand judgments (`task7_must_include.json`), the scores (`task7_ratings.json`) and the team members' sheets (`task7_human_ratings/`) are inputs: the script checks them against the log and the sample and lists every mismatch in the evidence file (under "Validation" and "Validation problems").
+The 7(a) sample depends only on the final log, so `task7_report.py` always draws the same 46 replies from it. The hand judgments (`task7_must_include.json`, and `unseen_must_include.json` for the unseen conversations), the scores (`task7_ratings.json`) and the team members' sheets (`task7_human_ratings/`) are inputs: the script checks them against the log and the sample and lists every mismatch in the evidence file (under "Validation" and "Validation problems").
 
 ## Task 7 checklist (brief and marking rubric)
 

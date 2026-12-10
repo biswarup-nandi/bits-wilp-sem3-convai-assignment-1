@@ -1812,3 +1812,28 @@ def test_a_request_done_later_is_not_reopened_when_asked_for_again_during_an_out
     later.handle_turn("Book the clubhouse on the 12th evening, just to be sure.")
     assert _request(later)["status"] == "DONE_LATER"
     later.close()
+
+
+# ----------------------------------------------------------------------- Checklist SM-16: unseen conversations
+def test_unseen_conversations_are_valid_new_test_cases():
+    """tests/unseen_cases.json passes the test-data validator's case checks and oracle on the seed data, breaks R4
+    and R2 only where it means to, and reuses no ID of the frozen or extra cases."""
+    root = Path(__file__).resolve().parents[1]
+    validator = str(root / "test-data" / "tests")
+    if validator not in sys.path:
+        sys.path.insert(0, validator)
+    import validate_test_data as v
+
+    v.errors.clear()
+    data = {name: v.load(path) for name, path in v.FILES.items()}
+    unseen = json.loads((root / "tests" / "unseen_cases.json").read_text(encoding="utf-8"))["cases"]
+    residents = {r["resident_id"] for r in data["seed_db"]["residents"]}
+    for case in unseen:
+        v.check_case_shape(case, data["test_cases"]["meta"], data["fault_profiles"], residents, case["id"])
+    rules = v.run_oracle(unseen, data["seed_db"], data["business_rules"])
+    assert v.errors == []
+    assert {r: res["VIOLATED"] for r, res in rules.items() if res["VIOLATED"]} == {"R4": ["UC-04"], "R2": ["UC-07"]}
+    others = data["test_cases"]["cases"] + [c for p in (root / "tests").glob("task*_scenarios.json")
+                                            for c in json.loads(p.read_text(encoding="utf-8"))["cases"]]
+    assert len({c["id"] for c in unseen}) == len(unseen) == 11
+    assert not {c["id"] for c in unseen} & {c["id"] for c in others}
