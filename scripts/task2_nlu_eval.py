@@ -315,6 +315,29 @@ def build_items(test_cases: dict) -> list[Item]:
     return items
 
 
+def unseen_items(path: Path) -> list[Item]:
+    """Single turns from an items file kept apart from the test plan (checklist SM-16: tests/unseen_nlu_turns.json).
+    'pending' are changes waiting for a yes/no, asked with ServiceMate's own confirmation question; 'consent' is a
+    pending question whether to remember a preference, asked in ServiceMate's words."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    items = []
+    for raw in data["items"]:
+        now = datetime.fromisoformat(raw.get("session_start", "2026-12-01T10:00"))
+        history, pending, consent = [], [], None
+        if raw.get("pending"):
+            question = ask(*[(tool, args) for tool, args in raw["pending"]])
+            history.append({"turn": 1, "role": "assistant", "text": question["text"]})
+            pending = question["pending"]
+        if raw.get("consent"):
+            key, value = raw["consent"]["key"], raw["consent"]["value"]
+            history.append({"turn": 1, "role": "assistant", "text": f"Would you like me to remember that your "
+                            f"{FACT_LABELS[key]} is {value}? I'll only save it if you say yes."})
+            consent = {"key": key, "value": value, "turn": 1}
+        items.append(Item(raw["id"], raw["id"], 2 if history else 1, raw["nlu"]["subset"], raw["resident_id"], now,
+                          raw["user"], _gold_label(raw["nlu"]), history, None, pending, consent))
+    return items
+
+
 class Recorder:
     """Passes calls to the real LLM client and keeps their results, so the harness sees raw replies and tokens."""
 
@@ -370,6 +393,8 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, nargs="*", default=None, help="sampling seeds (temperature > 0)")
     parser.add_argument("--subsets", nargs="*", default=None, help="only these subsets")
     parser.add_argument("--items", nargs="*", default=None, help="only these item IDs, e.g. MD-01:2 N-MA-03")
+    parser.add_argument("--items-file", default=None,
+                        help="evaluate the turns of this file instead of the test plan's (tests/unseen_nlu_turns.json)")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--list", action="store_true", help="print the turns and their context, no LLM")
     parser.add_argument("--prefix-cache", action="store_true",
@@ -380,7 +405,7 @@ def main() -> None:
     settings = Settings.from_env(temperature_nlu=args.temperature, max_tokens_nlu=args.max_tokens,
                                  log_path=(ROOT / args.log).resolve(), llm_prefix_cache=args.prefix_cache)
     test_cases = json.loads((settings.tests_dir / "test_cases.json").read_text(encoding="utf-8"))
-    items = build_items(test_cases)
+    items = unseen_items(ROOT / args.items_file) if args.items_file else build_items(test_cases)
     if args.subsets:
         items = [i for i in items if i.subset in args.subsets]
     if args.items:

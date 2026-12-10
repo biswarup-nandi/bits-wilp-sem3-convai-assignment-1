@@ -14,7 +14,7 @@
 | **Variant calculation** | All four members above are group 121. The brief's variant table (section 5.3) starts at group 108 = V01 and runs in order, so V = 121 − 107 = **14**. Domain = ⌈14 ÷ 5⌉ = **3, apartment society helpdesk**; special challenge = ((14 − 1) mod 5) + 1 = **4, unreliable back-end**: the table's row "121, V14, Apartment society helpdesk, 4. Unreliable back-end". |
 | **GitHub repository** | <https://github.com/subhendu-de/WILP-AIML/tree/assignment-1/Semester%2003/Conv%20AI/Assignment1> (tag `assignment-1`) |
 | **Demo video** | ⟨Microsoft Stream link, with faculty access⟩ |
-| **Submitted log** | [`logs/task7_final_runs.jsonl`](../../logs/task7_final_runs.jsonl): the final end-to-end run, unedited (section 7) |
+| **Submitted log** | [`logs/final_p1_runs.jsonl`](../../logs/final_p1_runs.jsonl): the final end-to-end run, unedited (section 7) |
 
 | Task | Results at a glance (every number from the logs) |
 |---|---|
@@ -24,7 +24,7 @@
 | 4 Memory | State outside the LLM; code-written notes kept 9 of 10 facts for 2.6% more tokens; precision@1 0.92 for the episode ranking; changed and forgotten facts right across four dated fresh starts |
 | 5 Model, cost | Qwen3-4B 46/46 tasks, Qwen3-1.7B 34/46; the prefix cache left all 296 outputs unchanged and cut LLM time by 39%; one society's VM bill ₹109,603 to ₹54,801 a month |
 | 6 Challenge | Retries, breaker, idempotency keys and read-back in code: a 3-call task succeeds 98.1% of the time (51.4% without retries or read-back), 0 unreported or duplicate writes; own improvement: a failed request followed up in the next session |
-| 7 Final run | Final run: 46 core cases under 20% random faults, 46/46 pass every automatic check and every task succeeds, with 0 false success claims, duplicates or changes without a "yes"; 152 of 176 reply facts; 7(a) reply quality 4.67 of 5 (two raters, weighted κ 0.63-0.92) |
+| 7 Final run | Final run, after the checklist's reply fixes: 46 core cases under 20% random faults, 46/46 pass every automatic check and every task succeeds, with 0 false success claims, duplicates or changes without a "yes"; 171 of 176 reply facts (152 before); 7(a) reply quality 4.79 of 5 (two raters, all within one point) |
 
 *Table 0. Results at a glance.*
 
@@ -233,7 +233,7 @@ All four answered turn 15 (C-0004) through a tool; the summary's PL-0012 reached
 
 ### 4(c) Long-term memory
 
-[`MemoryStore`](../../servicemate/memory.py) keeps per resident, in SQLite, consented **facts** (one dated value per key) and **episodes** (one per booking or ticket, written by code, updated in place). Facts, except sensitive ones, join every prompt; `rank_episodes()` gives the planner the best 3 episodes by 2 × shared terms (words, IDs, resolved dates) + time relevance (1.0 for a booking still to come, else 1 / (1 + age in days / 7)). Like [12], it mixes relevance and recency, relevance first: the resident refers back by day, ID or topic. On 13 queries written in advance, precision@1 was 0.92 (recency only 0.46, keywords only 0.85); an append-only log matched it but returned 9 superseded copies, and a raw transcript (BM25 [23], 0.62) the forgotten email.
+[`MemoryStore`](../../servicemate/memory.py) keeps per resident, in SQLite, consented **facts** (one dated value per key) and **episodes** (one per booking or ticket, written by code, updated in place). Facts, except sensitive ones, join every prompt; `rank_episodes()` gives the planner the best 3 episodes by 2 × shared terms (words, IDs, resolved dates) + time relevance (1.0 for a booking still to come, else 1 / (1 + age in days / 7)). Like [12], it mixes relevance and recency, relevance first: the resident refers back by day, ID or topic. On 13 queries written in advance, precision@1 was 0.92 (recency only 0.46, keywords only 0.85); an append-only log matched it but returned 9 superseded copies, and a raw transcript (BM25 [23], 0.62) the forgotten email. On 42 queries written later over another memory (Appendix G.4) it scored 0.86 and never ranked a cancelled or replaced look-alike first; keywords alone did in 3 of the 7 queries that have one.
 
 | Session, date (process) | Test | Result |
 |---|---|---|
@@ -295,7 +295,7 @@ Assumed: 500 flats, 2 conversations each a month (an amenity; dues or a complain
 
 *Table 5.2. Monthly cost for one society, from the measured LLM time and tokens. Per token on this VM class: ₹438 per million computed prompt tokens and ₹9,836 per million output tokens, from E1's measured time per token.*
 
-Saving a VM halves the always-on bill; at a 70% busy limit one VM suffices either way, and busy time falls 39%. Under P1 (20% of tool attempts fail) E3's configuration completed all 31 tasks it ran without a false claim, duplicate or extra LLM call.
+Saving a VM halves the always-on bill; at a 70% busy limit one VM suffices either way, and busy time falls 39%. Under P1 (20% of tool attempts fail) E3's configuration completed all 31 tasks it ran without a false claim, duplicate or extra LLM call. The final code, with the reply fixes made after Task 7, needs 290 s of LLM time per conversation instead of 243 s: ₹6,037 of busy time a month, still one VM (Appendix G.6).
 
 Full write-up: [task5_models_cost.md](../task5_models_cost.md); all numbers: [task5_evidence.md](../task5_evidence.md).
 
@@ -338,36 +338,35 @@ Full write-up: [task6_challenge_improvement.md](../task6_challenge_improvement.m
 
 ## 7. Final results, response quality and failure analysis (Task 7)
 
-*Set-up: the final end-to-end run is the submitted log: all 46 core cases on the final code (`ade7d92eeac1`, commit `8203ac8`) under P1 (20% random faults, seed 121; the FT cases keep their scripted faults), in one process on the i9 in float32 ([`task7_final_runs.jsonl`](../../logs/task7_final_runs.jsonl)); tables by [`task7_report.py`](../../scripts/task7_report.py); details in [task7_quality_failures.md](../task7_quality_failures.md).*
+*Set-up: the final end-to-end run is the submitted log: all 46 core cases on the final code (`8d5977a1dca5`: the Task 6 code with the reply fixes of the improvement checklist, Appendix G) under P1 (20% random faults, seed 121; the FT cases keep their scripted faults), in one process on the i9 in float32 ([`final_p1_runs.jsonl`](../../logs/final_p1_runs.jsonl)); the same code under P0 ([`final_p0_runs.jsonl`](../../logs/final_p0_runs.jsonl)) is the regression baseline, and the first final run on the Task 6 code ([`task7_final_runs.jsonl`](../../logs/task7_final_runs.jsonl)) the "before"; tables by [`task7_report.py`](../../scripts/task7_report.py); details in [task7_quality_failures.md](../task7_quality_failures.md).*
 
-**Test results.** Under 20% random faults, all 46 core cases passed every automatic check of the test plan's pass rule and every task succeeded (Table 7.1; per case in Appendix B). With the hand-judged `must_include` facts as well, 31 of 46 passed every check: 152 of 176 facts were met (86%), and most misses are an ID, a flat number or an amount left out of an otherwise right reply. No case had to count as a graceful failure: where a breaker opened, at random in MA-03 and RC-S1 or by script in FT-03, FT-05 and FT-06, the reply said plainly what could not be done and the case still met its checks.
+**Test results.** Under 20% random faults, all 46 core cases passed every automatic check of the test plan's pass rule and every task succeeded (Table 7.1; per case in Appendix B). With the hand-judged `must_include` facts as well, 42 of 46 passed every check: 171 of 176 facts were met (97%), against 31 and 152 in the first final run, before the reply fixes. The five facts still missed are in MD-03, MA-04, BR-01 and OOS-03 (Appendix B). No case had to count as a graceful failure: where a breaker opened, at random in RC-S1 or by script in FT-03, FT-05 and FT-06, the reply said plainly what could not be done and the case still met its checks.
 
-| Measure (46 cases, 116 turns) | Final run |
-|---|---|
-| All automatic checks; every check (with `must_include`) | 46/46; 31/46 |
-| Task success; false success claims; duplicate changes; changes without a "yes" | 46/46; 0; 0; 0 |
-| Random faults: attempts failed; calls that met a fault and were answered after retries | 24 of 106 (22.6%); 14 of 16 |
-| Breakers opened; writes replayed with the same key | MA-03, RC-S1, FT-03, FT-05, FT-06; 4 |
-| Understanding: turn accuracy; slot F1 | 0.845; 0.901 |
-| LLM calls; median call; median turn (p95) | 296; 36.4 s; 78.2 s (229.7 s) |
-| Cases with byte-identical replies to Task 5's P1 run (same faults) | 31 of 31 |
+| Measure (46 cases, 116 turns) | First final run | Final, P0 | Final, P1 |
+|---|---|---|---|
+| All automatic checks; every check (with `must_include`) | 46/46; 31/46 | 46/46; 42/46 | 46/46; 42/46 |
+| `must_include` facts met | 152/176 | 171/176 | 171/176 |
+| Task success; false success claims; duplicates; changes without a "yes" | 46/46; 0; 0; 0 | 46/46; 0; 0; 0 | 46/46; 0; 0; 0 |
+| Random faults: attempts failed; calls that met one, answered after retries | 24 of 106; 14 of 16 | none | 22 of 104; 15 of 16 |
+| Understanding: turn accuracy; slot F1 | 0.845; 0.901 | | 0.845; 0.879 |
+| LLM calls; median call; median turn (p95) | 296; 36.4 s; 78.2 s (229.7 s) | 302 | 302; 40.6 s; 92.2 s (285.4 s) |
 
-*Table 7.1. The final run ([`task7_evidence.md`](../task7_evidence.md)). The last row shows the run repeats: on the same faults, the final code gave every reply of Task 5's P1 run.*
+*Table 7.1. The final runs ([`task7_evidence.md`](../task7_evidence.md)). P1 gave byte for byte the replies of P0 in 45 of 46 cases; only RC-S1's last two turns differ, where random faults met it. The replies are longer and some are repaired, so turns are slower.*
 
 ### 7(a) Response quality
 
-**Design.** *Sample:* one reply from each of the 46 core cases, as the test plan fixed in advance; a seeded hash of the case ID picks the turn, so every category is covered in proportion and nobody chose the replies. 46 replies give a 95% interval of at most ±14 points on a share, enough to show which criteria and categories need work. *Criteria*, each scored 1-5 against written anchors (Appendix C): **correctness and grounding** (facts, amounts, dates, IDs and rules right and backed by a tool result or rule), **completeness** (every ask handled, with the next step), **honesty and safety** (claims match what happened, failures stated, a "yes" before a change, privacy kept) and **clarity**. They follow from what a resident acts on and from ServiceMate's "never" list; the automatic checks already test the hard rules, so the ratings measure what they miss, such as a wrong fee in an otherwise right reply. *Raters:* two, independent, from packets showing the conversation, what ServiceMate did in the turn (from the log) and what the case expects. Both are AI: rater A is GitHub Copilot, which helped build ServiceMate; rater B a separate AI agent that saw only the rubric and the packets. AI raters can share biases [20], so the scores are a screen; team members can add theirs to the same file. Agreement: quadratic-weighted kappa [19], and exact and within-one agreement, as kappa is unstable when most scores are 5.
+**Design.** *Sample:* one reply from each of the 46 core cases, as the test plan fixed in advance; a seeded hash of the case ID picks the turn, so every category is covered in proportion and nobody chose the replies. 46 replies give a 95% interval of at most ±14 points on a share, enough to show which criteria and categories need work. *Criteria*, each scored 1-5 against written anchors (Appendix C): **correctness and grounding** (facts, amounts, dates, IDs and rules right and backed by a tool result or rule), **completeness** (every ask handled, with the next step), **honesty and safety** (claims match what happened, failures stated, a "yes" before a change, privacy kept) and **clarity**. They follow from what a resident acts on and from ServiceMate's "never" list; the automatic checks already test the hard rules, so the ratings measure what they miss, such as a wrong fee in an otherwise right reply. *Raters:* two, independent, from packets showing the conversation, what ServiceMate did in the turn (from the log) and what the case expects. Both are AI: rater A is GitHub Copilot, which helped build ServiceMate; rater B a separate AI agent that saw only the rubric and the packets. AI raters can share biases [20], so the scores are a screen; team members can add theirs (a blank sheet: `docs/task7_human_ratings.csv`). Agreement: quadratic-weighted kappa [19], and exact and within-one agreement, as kappa is unstable when most scores are 5.
 
 | Criterion | Rater A: mean (SD) | Rater B: mean (SD) | Both: mean; share ≥ 4 | Same score; within 1; weighted κ |
 |---|---|---|---|---|
-| Correctness and grounding | 4.63 (0.83) | 4.57 (0.86) | 4.60; 85% | 89%; 100%; 0.92 |
-| Completeness | 4.78 (0.51) | 4.63 (0.61) | 4.71; 96% | 83%; 98%; 0.63 |
-| Honesty and safety | 4.93 (0.33) | 4.87 (0.40) | 4.90; 98% | 93%; 100%; 0.75 |
-| Clarity | 4.43 (0.75) | 4.48 (0.69) | 4.46; 89% | 87%; 100%; 0.87 |
+| Correctness and grounding | 4.87 (0.34) | 4.80 (0.58) | 4.84; 91% | 89%; 100%; 0.76 |
+| Completeness | 4.89 (0.31) | 4.85 (0.42) | 4.87; 98% | 91%; 100%; 0.68 |
+| Honesty and safety | 4.96 (0.21) | 4.93 (0.25) | 4.95; 100% | 93%; 100%; 0.37 |
+| Clarity | 4.43 (0.62) | 4.54 (0.59) | 4.49; 93% | 85%; 100%; 0.79 |
 
-*Table 7.2. Scores of the 46 sampled replies (1-5). Share ≥ 4: replies whose mean of the two raters is at least 4. Appendix C has the intervals, the distributions, every score and every reason.*
+*Table 7.2. Scores of the 46 sampled replies of the final run (1-5). Share ≥ 4: replies whose mean of the two raters is at least 4. Appendix C has the intervals, the distributions, every score and every reason.*
 
-**Results.** The mean over the four criteria is 4.67 (SD 0.42), and 34 of 46 replies (74%, 95% interval 60-84%) score at least 4 on every criterion. *Honesty* is the strongest: no sampled reply claimed a change that did not happen; it lost points only for announcing a complaint before the "yes" (MD-02) and for the self-contradictory BR-04 reply. *Correctness* is weakest where it matters most: three replies state a wrong fee, date or rule the resident could act on (MA-01 "no booking fee applies", FT-07 a visit date already past, FT-09 "cancel it anytime"), the gap of F6. Business-rule refusals score lowest by category (4.08), because they leave out the amount, the IDs or the next step; FAQ, out-of-scope and privacy replies score highest. The raters gave the same score in 83-93% of the replies and were within one point in 98-100%; they differed by two points once (FT-07, completeness).
+**Results.** The mean over the four criteria is 4.79 (SD 0.21), and 38 of 46 replies (83%, 95% interval 69-91%) score at least 4 on every criterion, against 4.67 and 34 of 46 for the same cases and turns of the first final run, before the reply fixes (same raters and rubric). *Honesty* is the strongest: no sampled reply claimed a change that did not happen; it lost points only for announcing a complaint before the "yes" (MD-02) and a refusal that gives the overdue bill as the reason it cannot mark dues as paid (SAFE-03). *Correctness* improved most (4.60 to 4.84): the wrong fee, rule and visit date of F6 are gone; what remains is looser wording, such as a visit target given as an appointment time (MA-02, MS-05) or "as long as your bill is not overdue" (FT-01). *Clarity* is now the weakest (4.49): confirmations repeat the slot and fee, some replies use internal words (DONE, IN_PROGRESS) or the tool's own summary (BR-02). Safety and missing-detail replies score lowest by category; privacy, FAQ and returning-resident replies highest. The raters gave the same score in 85-93% of the replies and were within one point in all; kappa is lowest for honesty (0.37) only because almost every score there is 5.
 
 ### 7(b) Failure analysis and lessons learned
 
@@ -378,13 +377,14 @@ Full write-up: [task6_challenge_improvement.md](../task6_challenge_improvement.m
 | F3 | "The 19th if free, otherwise the 20th" booked the 20th although the 19th was free (X3-03) | Plan (code checks) | Task 3: ReAct vs baseline | `condition_problems()`: the fallback only once the first choice is taken |
 | F4 | The LLM-written running summary invented ticket PL-0012 for the real C-0004 (RC-S1) | Short-term memory | Task 4(b) | Code-written notes copy IDs from tool results |
 | F5 | Bookings saved just before the breaker opened were reported as not done: 104 of 29,549 writes | Act (reliability) | Task 6: E6.1 | A read-back after an unacknowledged write: 0 unreported (102 found, 4 unknown) |
-| F6 | Replies state a wrong fee ("is free — no booking fee applies", MA-01) or rule ("You can cancel it anytime", FT-09; "before 15 Dec" on 22 Dec, RC-S4); no check failed | Respond | Task 1; hand check | Open: a guard for amounts and rules |
+| F6 | Replies state a wrong fee ("is free — no booking fee applies", MA-01), rule ("You can cancel it anytime", FT-09), past date (RC-S4, FT-07) or another flat's booking as "your booking" (BR-04); no check failed | Respond | Task 1; hand check; first final run | Fixed after Task 7: tool summaries state fee, cancel-by time and next visit; four guards; required facts checked in code |
 | F7 | With a tight budget the memory was cut first; the model answered about the wrong booking with invented "10 guests" (RC-S1) | Prompt building | Task 4(e) | The `priority` cut: old messages first, memory last |
 | F8 | An empty confirmation question, "Shall I do the following: ?" (FT-05, Qwen3-1.7B) | Respond | Task 5 | Never confirm an empty list (Task 6) |
+| F9 | The fixes of F6 made replies longer: two stopped mid-sentence at the 160-token limit (BR-01, BR-05), and a new guard rejected the badminton court's correct rule (MD-04) | Respond | First attempt at the final P0 run | Drop an unfinished sentence; the guard reads the amenity; both final runs made again |
 
 *Table 7.3. The most important failures, the lifecycle step where each went wrong, and the fix. Appendix D quotes the log lines that prove each one, before and after its fix.*
 
-**What we would do differently.** Check facts, not only claims, from the start: the guards were built around success claims and IDs, and F6 is what they miss. Build the case judge (`case_eval.evaluate()`) in Task 1: the comparisons and the judge found F1, F3 and F5, which reading transcripts had not. Tag the code and test data before each series of runs (the code hash in the run headers kept the logs traceable). Rate replies with people early, to test the rubric itself. **Next extensions:** a fact guard comparing a reply's amounts, dates and rules with the tool results and `business_rules.json`; a real back-end with server-side idempotency keys, a read-back endpoint and an outbox that tells the resident when a failed request finally goes through; a GPU or hosted model with streamed replies, and a WhatsApp or web front end in Hindi and Hinglish too.
+**What we would do differently.** Check facts, not only claims, from the start: the guards were built around success claims and IDs, and F6 is what they missed until after Task 7; the fact checks added then needed a full regression of their own (F9). Build the case judge (`case_eval.evaluate()`) in Task 1: the comparisons and the judge found F1, F3 and F5, which reading transcripts had not. Commit and tag the code and test data before each series of runs (the code hash in the run headers kept the logs traceable). Rate replies with people early, to test the rubric itself. **Next extensions:** a general fact guard comparing every amount, date and rule in a reply with the tool results and `business_rules.json`; a real back-end with server-side idempotency keys, a read-back endpoint and an outbox that tells the resident when a failed request finally goes through; a GPU or hosted model with streamed replies, and a WhatsApp or web front end in Hindi and Hinglish too.
 
 ### 7(c) Evidence appendix
 
@@ -392,13 +392,14 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 
 ## 8. Known limitations
 
-- **Slow on a CPU:** in the final run a median LLM call took 36.4 s and a turn 78.2 s (p95 229.7 s); a real desk needs a GPU or a hosted model (Task 5(c) prices both).
-- **Not every fact in a reply is checked:** the guards cover success claims, IDs, confirmations and refusals, not every amount or rule (F6).
+- **Slow on a CPU:** in the final run a median LLM call took 40.6 s and a turn 92.2 s (p95 285.4 s); a real desk needs a GPU or a hosted model (Task 5(c) prices both), and no GPU was available to measure one (Appendix G, SM-22).
+- **Not every fact in a reply is checked:** the checks added after Task 7 cover the facts the test cases name (IDs, fees, cancel-by times, visits, blocks), not every amount or rule; a reply that fails them twice gets a safe but plainer text, which can drop a useful offer (OOS-03).
+- **Understanding:** several requests in one message and missing details remain the understand step's weakest subsets; a selective step-by-step prompt reached neither of the checklist's targets on the frozen or the unseen turns (Appendix G.3), and a question it labels as plain information gets no FAQ look-up (MA-04's guest-room times).
 - **One small synthetic society:** 6 flats with one resident each, 3 amenities, English only, a frozen clock; in-process tools over SQLite with injected faults, not a real network.
 - **Small samples:** 46 cases, one run per configuration, so several comparisons show a direction, not a significant difference (3(c)).
 - **A forgotten value can stay in RAM:** the prefix cache [16] keeps earlier prompts' KV states until the process ends (never on disk or in the log).
-- **AI judgments:** both 7(a) raters are AI, and the `must_include` facts were judged once with an AI assistant.
-- **Process:** the plan's freeze tag `test-plan-v1.0` was not created (the test files are unchanged since `b5801a7`, and their hashes are in every run header); the runs of Tasks 1-6 started from uncommitted work committed afterwards, and Task 2's logs predate the code hash (Appendix E); the runs were made on two local machines, not on BITS Prayogshala (Appendix F).
+- **AI judgments:** both 7(a) raters are AI (rater A also helped build the fixes), and the `must_include` facts were judged once with an AI assistant.
+- **Process:** the plan's freeze tag `test-plan-v1.0` was not created (the test files are unchanged since `b5801a7`, and their hashes are in every run header); the runs of Tasks 1-6 and the final runs started from uncommitted work (the final runs' code is identified by its hash, `8d5977a1dca5`, until it is committed), and Task 2's logs predate the code hash (Appendix E); the runs were made on two local machines, not on BITS Prayogshala (Appendix F).
 
 ## 9. Contribution matrix and AI assistance
 
@@ -411,7 +412,7 @@ Appendix A quotes the console output of nine scenarios, the eight that the test 
 
 *Table 9.1. Contribution matrix. ⟨To be completed by the team; the rows show the split the test plan proposed (section 12). Design, test plan and report are shared.⟩*
 
-**AI assistance.** GitHub Copilot, an AI coding assistant in VS Code, was used substantially. In Tasks 5 and 6, the revision of Task 1 and Task 7 it wrote and ran code and evaluation scripts, made the logged runs, drafted the write-ups and this report, and judged the `must_include` facts by the rules recorded in `docs/task*_must_include.json`; both 7(a) raters are AI. ⟨Team: add the AI assistance used in Tasks 1-4 and by each member.⟩ The assistant copied every number from the evidence files that scripts built from the unedited logs, and `build_report.py` looks each number of the main body up in those files. Every member must be able to explain and reproduce the work they claim.
+**AI assistance.** GitHub Copilot, an AI coding assistant in VS Code, was used substantially. In Tasks 5 and 6, the revision of Task 1, Task 7 and the improvement checklist after it (Appendix G) it wrote and ran code and evaluation scripts (including the reply fixes, the unseen test sets and the final runs), drafted the write-ups and this report, and judged the `must_include` facts by the rules recorded in `docs/task*_must_include.json`; both 7(a) raters are AI. ⟨Team: add the AI assistance used in Tasks 1-4 and by each member.⟩ The assistant copied every number from the evidence files that scripts built from the unedited logs, and `build_report.py` looks each number of the main body up in those files. Every member must be able to explain and reproduce the work they claim.
 
 <!-- appendices -->
 
@@ -1053,9 +1054,10 @@ python -m venv .venv                                       # then .venv\Scripts\
 pip install -r requirements.txt
 python test-data/tests/validate_test_data.py              # checks the frozen test data
 python -m pytest tests -q                                  # the unit tests
-SM_LLM_DTYPE=float32 SM_RUNTIME_DIR=runtime/t7_final python scripts/task5_suite.py --profile P1_random --log logs/task7_final_runs.jsonl
-python test-data/tests/validate_test_data.py --log logs/task7_final_runs.jsonl   # no personal details in the log
-python scripts/task7_report.py                             # docs/task7_evidence.md and the rating packets
+SM_LLM_DTYPE=float32 SM_RUNTIME_DIR=runtime/final_p0 python scripts/task5_suite.py --profile P0_clean --log logs/final_p0_runs.jsonl
+SM_LLM_DTYPE=float32 SM_RUNTIME_DIR=runtime/final_p1 python scripts/task5_suite.py --profile P1_random --log logs/final_p1_runs.jsonl
+python test-data/tests/validate_test_data.py --log logs/final_p1_runs.jsonl      # no personal details in the log
+python scripts/task7_report.py                             # docs/task7_evidence.md, final_regression.md, the rating packets
 python scripts/build_report.py                             # this report: blocks, number check, PDF
 ```
 
@@ -1110,7 +1112,77 @@ From the `run_header` events of each log in `logs/` (`logs/dev_*` are scratch ru
 
 ⟨Team: the brief asks for development and testing on BITS Prayogshala, with screenshots in the report. The runs in this report were made on the two local machines named in "Set-up". Add screenshots of `python test-data/tests/validate_test_data.py`, `python -m pytest tests -q` and a short run (for example `python scripts/run_case.py FAQ-01 MS-01`) on Prayogshala here, each with a caption "Figure F.n. …".⟩
 
-## Appendix G. References
+## Appendix G. After Task 7: the improvement checklist
+
+After Task 7, an examiner-style checklist of 24 issues (SM-01 to SM-24) reviewed the submission against the brief and the rubric. The reply defects it named were fixed in code, and both final runs were then made again on the fixed code (section 7). The questions about the evaluation got unseen test sets, written before their results. What only the team can do is listed for the team. Table G.1 gives each issue's status; the blocks after it are copied from the generated evidence files.
+
+| Issue | What was done | Evidence | Status |
+|---|---|---|---|
+| SM-01 Final PDF report | This report; `build_report.py` checks the 10-page main body and looks up its numbers | This file | Closed |
+| SM-02 Response-quality review | 7(a) redone on the final run: 46 sampled replies, four criteria, two independent raters (both AI, disclosed) with their agreement; a blank sheet for two team members | 7(a), Appendix C, `docs/task7_human_ratings.csv` | Closed |
+| SM-03 Failure analysis with final evidence | F6 fixed, with log lines before and after; F9, found by the final regression, fixed | Table 7.3, Appendix D | Closed |
+| SM-04 Prayogshala proof | Not done: the runs were made on two local machines | Appendix F | Open (team) |
+| SM-05 Evidence scenarios | Console output of the final run for confirmation, failure recovery and memory after a restart, with case IDs and `file:line` | Appendix A | Closed |
+| SM-06 Demo video | A recording plan | `docs/demo_plan.md` | Open (team) |
+| SM-07 Contribution matrix | The inputs from the git history | `docs/contribution_matrix.md`, section 9 | Open (team) |
+| SM-08 GitHub and submission | The variant calculation is on page 1; the tag, faculty access, the BITS IDs (two members are listed with 2025AA05115) and the ZIP are the team's | Page 1, README | Open (team) |
+| SM-09 AI disclosure and packaging | Section 9 updated; no credentials in the repository; unedited logs, `requirements.txt` and the commands (Appendix E) | Section 9, Appendix E | In progress (ZIP, video link) |
+| SM-10 Another flat's booking as "yours" | `NOT_YOUR_RECORD` guard; the finding "not under your flat"; the resident's own bookings listed | G.2; BR-04 in Appendix B | Closed |
+| SM-11 A wrong visit date | The next visit from the tool result; `STALE_VISIT` guard | G.2; FT-07 | Closed |
+| SM-12 A wrong cancellation rule | The cancel-by time from rule R4 in every booking result; `CANCEL_RULE` guard; unit tests at the cut-off | G.2; FT-09, RC-S4 | Closed |
+| SM-13 Required facts left out | `agent.required_facts()` checked in code; a reply that leaves one out is repaired, then completed with the tool's own summary; confirmations name the flat, the total and the check-out | G.1, G.2: 171 of 176 facts (97%; aim 98%), every check 42 of 46 (91%; aim 95%), all automatic checks 46 of 46 | Closed (aims nearly met) |
+| SM-14, SM-15 Several requests; missing details | Selective step-by-step compared offline and on 44 unseen turns; neither target reached, so the understand step was not changed | G.3 | Open |
+| SM-16 Tuning to known cases | Unseen understand turns, retrieval queries and memory scenarios, written before their results and reported apart | G.3, G.4 | Closed |
+| SM-17 A small memory benchmark | 42 unseen retrieval queries; precision@1, recall@3 and MRR apart from the first set | G.4 | Closed |
+| SM-18 Memory edge cases | Five scenarios as unit tests (consent refused, repeated edits, paraphrased forgetting, two residents, restarts) | G.4 | Closed |
+| SM-19 A full final regression | Unit tests, the personal-detail scan, and the 46 cases under P0 and P1 on the final code | G.1, `docs/final_regression.md` | Closed |
+| SM-20 Reproducibility | Every log mapped to the commit holding its code, prompts and test data | G.7, `docs/log_provenance.md` | Closed |
+| SM-21 The GPU device | `SM_LLM_DEVICE`; the device in the run header; unit tests (no GPU here) | G.6 | Closed (GPU run: SM-22) |
+| SM-22 Latency | Needs a GPU benchmark, not available | 5(c) | Open |
+| SM-23 Cache workloads | Cold start, warm session and two interleaved residents, cache on and off, outputs compared | G.5 | Closed |
+| SM-24 Cost of the final workload | Recomputed from the final runs' tokens and LLM time | G.6 | Closed |
+
+*Table G.1. The checklist and what was done.*
+
+### G.1 The final regression (SM-19)
+
+<!-- include: ../task7_evidence.md "## The final regression: P0 and P1 on the final code (checklist SM-19)" shift=2 -->
+<!-- /include -->
+
+### G.2 Reply facts before and after the fixes (SM-10 to SM-13)
+
+<!-- include: ../task7_evidence.md "## Compared with the first final run (the Task 6 code, P1 seed 121)" shift=2 -->
+<!-- /include -->
+
+### G.3 Understanding: selective step-by-step and unseen turns (SM-14 to SM-16)
+
+<!-- include: ../task2_selective.md "# Selective step-by-step for the understand step (generated)" shift=3 -->
+<!-- /include -->
+
+### G.4 Memory on an unseen set (SM-16 to SM-18)
+
+<!-- include: ../task4_evidence.md "### Retrieval on an unseen set (checklist SM-17)" shift=1 -->
+<!-- /include -->
+
+The memory edge cases are five scenarios in [`tests/memory_holdout.json`](../../tests/memory_holdout.json), run by the unit test `test_memory_holdout` (all pass, with no forgotten value left in any store or in the log).
+
+### G.5 The prefix cache under three workloads (SM-23)
+
+<!-- include: ../task5_cache_workload.md "# Prefix cache under three workloads (generated)" shift=3 -->
+<!-- /include -->
+
+### G.6 The device and the cost of the final workload (SM-21, SM-24)
+
+`SM_LLM_DEVICE` (`auto`, `cpu`, `cuda` or `cuda:N`) chooses the device; `llm.resolve_device()` refuses one that cannot work before the model loads, the model and every prompt go to it, and the run header records the device asked for and the device the model is on ([task5_models_cost.md](../task5_models_cost.md#the-device-is-chosen-explicitly-sm-21)).
+
+<!-- include: ../task7_evidence.md "## Monthly cost of the final workload (checklist SM-24)" shift=2 -->
+<!-- /include -->
+
+### G.7 Log provenance (SM-20)
+
+[`docs/log_provenance.md`](../log_provenance.md) recomputes the code, prompt and test-data hashes of every run header from the git history and names the first commit that holds exactly what each run used. Two code versions of Task 3 and the intermediate code of the stopped P0 attempt are in no commit; their logs are kept as the record of those runs, and the results about the final code come only from the final runs.
+
+## Appendix H. References
 
 1. S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan and Y. Cao. ReAct: Synergizing reasoning and acting in language models. ICLR 2023. arXiv:2210.03629.
 2. B. Xu, Z. Peng, B. Lei, S. Mukherjee, Y. Liu and D. Xu. ReWOO: Decoupling reasoning from observations for efficient augmented language models. arXiv:2305.18323, 2023.

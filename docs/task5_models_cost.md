@@ -292,6 +292,29 @@ Results, against the same 31 cases in E3 ([evidence](task5_evidence.md#reliabili
 | [`tests/test_servicemate.py`](../tests/test_servicemate.py) | 4 more tests (99 in all): the cache reuses the common prefix of the same template, always leaves a prompt token to compute, keeps one slot per template (the prototype's defect) and drops the least recently used slot | 5(b) |
 | [`figures/architecture.mmd`](figures/architecture.mmd), [`architecture.png`](figures/architecture.png) | The prefix cache in the LLM box (the figure of Task 1(b), re-rendered) | 1(b) |
 
+## After Task 7: device, cache workloads and the final cost (checklist SM-21 to SM-24)
+
+### The device is chosen explicitly (SM-21)
+
+Until Task 7, `HFLocalLLM` loaded the model with transformers' defaults, which on a machine with a GPU would still have run on the CPU. `SM_LLM_DEVICE` (`Settings.llm_device`, default `auto`) now chooses it: `auto` takes the first CUDA GPU when torch sees one and the CPU otherwise; `cpu`, `cuda` and `cuda:N` force a device. `llm.resolve_device()` refuses a setting that cannot work before the model loads, with the reason: a GPU that is not there, a GPU index that is not visible, bfloat16 on a GPU without it, float16 on the CPU. The model and every encoded prompt go to that device, so the prefix cache's key/value states stay on it too, and the run header (`describe()`) records both the device asked for and the device the model's parameters are actually on. Unit tests cover the choice with a stand-in for torch, since the test machine has no GPU; every run in this report says `cpu`.
+
+### Latency (SM-22): not changed
+
+A median turn of more than a minute on the CPU (Table 5.1 and the final runs) is too slow for a real desk. The step that would fix it is the one Task 5(c) priced: a GPU or a hosted model. BITS Prayogshala has GPUs, but the runs here were made on the local CPU, so no GPU benchmark exists: the before/after comparison the checklist asks for remains open. Routing more simple requests to code instead of the LLM was not done either: every reply already passes through code checks, and a second routing change after the final runs would leave them describing other code.
+
+### The cost of the final workload (SM-24)
+
+Task 5(c) priced E3, the Task 5 code. The final code makes longer replies and repairs some, so the estimate was made again from the final runs' measured tokens and LLM time, with the same workload, prices and busy limit ([`task7_evidence.md`](task7_evidence.md#monthly-cost-of-the-final-workload-checklist-sm-24), `final_cost_section()` in `task7_report.py`). These are estimates from measured times on the test machine, not a measured bill.
+
+| Per conversation (46 cases) | E3 (Task 5 code) | Final code, P1 |
+|---|---|---|
+| LLM calls; prompt tokens (from the cache); output tokens | 6.43; 10,323 (8,360); 383 | 6.57; 10,817 (8,595); 426 |
+| LLM time | 243 s | 290 s |
+| Busy-time cost, one society a month | ₹5,057 | ₹6,037 |
+| Always-on VMs: one society; 50 societies | 1 (₹54,801); 34 (₹1,863,245) | 1 (₹54,801); 41 (₹2,246,854) |
+
+One society still needs one VM, so its always-on bill does not change; the busy time, and the VMs for 50 societies, rise by about a fifth. The hosted-API reference rises from ₹312 to ₹332 a month for one society (gpt-4.1-mini).
+
 ## Reproduce
 
 All commands run from the project root, one at a time on an otherwise idle machine. `task5_suite.py` starts every case from the seed database and empty memory (in `runtime/`) and resumes a stopped run from its log.

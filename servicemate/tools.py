@@ -119,6 +119,17 @@ def _slot_label(amenity: str, slot_row: sqlite3.Row) -> str:
     return f"{slot_row['code']} {slot_row['start']}-{slot_row['end']}"
 
 
+def _month(period: str) -> str:
+    """'2026-10' -> 'October 2026'."""
+    year, month = (int(x) for x in period.split("-"))
+    return f"{date(year, month, 1):%B %Y}"
+
+
+def _how_to_pay(ctx: ToolContext) -> str:
+    entry = next((e for e in ctx.faq if e["id"] == "payment_methods"), None)
+    return f" {entry['answer']}" if entry else ""
+
+
 def _dues_summary(ctx: ToolContext) -> dict:
     today = ctx.clock.today()
     limit = _rule(ctx, "R1")["max_days_overdue"]
@@ -135,22 +146,30 @@ def _dues_summary(ctx: ToolContext) -> dict:
     worst = max((u["days_overdue"] for u in unpaid), default=0)
     overdue_inr = sum(u["amount_inr"] for u in unpaid if u["days_overdue"] > 0)
     blocked = worst > limit
-    if blocked:
-        late = ", ".join(f"{u['period']} bill {u['days_overdue']} days overdue" for u in unpaid if u["days_overdue"])
-        summary = (f"Overdue: {late} (total ₹{overdue_inr:,}). Paid amenities (clubhouse, guest room) cannot be "
-                   f"booked until bills more than {limit} days overdue are paid; the badminton court can still be "
-                   f"booked.")
-    elif overdue_inr:
-        summary = (f"₹{overdue_inr:,} is overdue by up to {worst} days (bookings are blocked only after {limit} days). "
-                   f"Paid amenities can still be booked.")
+    if overdue_inr:
+        late = "; ".join(f"the {_month(u['period'])} bill (₹{u['amount_inr']:,}) is {u['days_overdue']} days overdue"
+                         for u in unpaid if u["days_overdue"])
+        oldest = next(_month(u["period"]) for u in unpaid if u["days_overdue"] == worst)
+        over = [_month(u["period"]) for u in unpaid if u["days_overdue"] > limit]
+        summary = f"Overdue: {late}; ₹{overdue_inr:,} in total."
+        if blocked:
+            which = f"the {over[0]} bill is" if len(over) == 1 else f"the {', '.join(over[:-1])} and {over[-1]} bills are"
+            summary += (f" The clubhouse and guest room cannot be booked while a bill is more than {limit} days "
+                        f"overdue, so they are blocked until {which} paid; the badminton court (free) can still be "
+                        f"booked.")
+        else:
+            summary += (f" Paid amenities are blocked only when a bill is more than {limit} days overdue, so they can "
+                        f"still be booked; if the {oldest} bill stays unpaid, they will be blocked from "
+                        f"{fmt_day(today + timedelta(days=limit - worst + 1))}.")
+        summary += _how_to_pay(ctx)
     else:
         due = [u for u in unpaid if not u["days_overdue"]]
-        nxt = f" Next bill: ₹{due[0]['amount_inr']:,} for {due[0]['period']}, due {fmt_day(due[0]['due_date'])}." \
-            if due else ""
+        nxt = (f" Next bill: ₹{due[0]['amount_inr']:,} for {_month(due[0]['period'])}, due "
+               f"{fmt_day(due[0]['due_date'])}.") if due else ""
         summary = f"No overdue bills.{nxt} Paid amenities can be booked."
     return {"summary": summary, "unpaid_bills": unpaid,
             "outstanding_inr": sum(u["amount_inr"] for u in unpaid), "overdue_inr": overdue_inr,
-            "max_days_overdue": worst, "paid_bookings_blocked": blocked,
+            "max_days_overdue": worst, "overdue_limit_days": limit, "paid_bookings_blocked": blocked,
             "block_rule": f"CLUBHOUSE and GUEST_ROOM cannot be booked while a bill is more than {limit} days overdue",
             "last_payment": last_paid}
 
@@ -227,19 +246,38 @@ def check_availability(ctx: ToolContext, amenity: str, date: str, slot: str | No
     return result
 
 
+STATUS_WORDS = {"FREE": "available", "TAKEN": "already booked", "YOURS": "already booked by you", "PAST": "already past"}
+
+
+def _slot_text(amenity: str, status: dict, short: bool = False) -> str:
+    """How a slot is named in a summary: badminton by its hour, the guest room as a night, the clubhouse by name."""
+    if amenity == "BADMINTON":
+        return status["slot"] if short else status["time"]
+    if amenity == "GUEST_ROOM":
+        check_in, _, check_out = status["time"].partition("-")
+        return f"{status['slot']} (check-in {check_in}, check-out {check_out} next day)"
+    return f"{status['slot']} {status['time']}"
+
+
 def _availability_summary(result: dict, statuses: list[dict], slot: str | None, name: str) -> str:
-    free = [s["slot"] if result["amenity"] == "BADMINTON" else f"{s['slot']} {s['time']}"
-            for s in statuses if s["status"] == "FREE"]
-    # A flat at its monthly clubhouse limit cannot book any slot that month, so free slots are not offered as options.
+    amenity = result["amenity"]
+    free = [_slot_text(amenity, s, short=True) for s in statuses if s["status"] == "FREE"]
+    # A flat at its monthly clubhouse limit cannot book any slot that month, so available slots are not offered.
     capped = "monthly_used" in result and result["monthly_used"] >= result["monthly_cap"]
     if slot:
         req = result["requested"]
-        others = [f for f in free if not f.startswith(slot)]
-        text = f"The {name} on {result['day']}, {req['slot']} {req['time']}, is {req['status']}."
+        state = STATUS_WORDS.get(req["status"], req["status"].lower())
+        if req.get("booking_id"):
+            state += f" ({req['booking_id']})"
+        others = [_slot_text(amenity, s, short=True) for s in statuses if s["status"] == "FREE" and s["slot"] != slot]
+        text = f"The {name} on {result['day']}, {_slot_text(amenity, req)}, is {state}."
         if not capped:
-            text += f" Other free slots that day: {', '.join(others)}." if others else " No other free slots that day."
+            text += f" Other available slots that day: {', '.join(others)}." if others else \
+                " No other slots are available that day."
     else:
-        text = f"Free slots for the {name} on {result['day']}: {', '.join(free) if free else 'none'}."
+        text = f"Available slots for the {name} on {result['day']}: {', '.join(free) if free else 'none'}."
+    text += (f" Fee: ₹{result['fee_inr']:,} {result['fee_unit']}, added to the next maintenance bill."
+             if result["fee_inr"] else f" The {name} is free of charge.")
     window = result["booking_window"]
     if not window["ok"]:
         text += (f" This date is outside the {window['max_days_ahead']}-day booking window; bookings open on "
@@ -248,9 +286,23 @@ def _availability_summary(result: dict, statuses: list[dict], slot: str | None, 
         text += f" Clubhouse bookings for this flat that month: {result['monthly_used']} of {result['monthly_cap']}"
         text += f" ({'; '.join(result['bookings_this_month'])})." if result.get("bookings_this_month") else "."
     if capped:
-        text += (" The monthly limit is reached, so this flat cannot book any clubhouse slot that month, whichever "
-                 "slot is free. It can book again after cancelling one of those bookings, or for a later month.")
+        text += (" The monthly limit is reached, so this flat cannot book any clubhouse slot that month, even one "
+                 "that is available. It can book again after cancelling one of those bookings, or for a later month.")
     return text
+
+
+def _booking_text(ctx: ToolContext, item: dict, hours: int) -> str:
+    name = _amenity(ctx, item["amenity"])["name"].lower()
+    text = f"{item['booking_id']} {name}, {item['day']}, {_slot_text(item['amenity'], item)}"
+    if item["status"] == "CANCELLED":
+        return f"{text} (cancelled)"
+    if "cancellable" not in item:
+        return f"{text} (past)"
+    if not item["cancellable"]:
+        return f"{text} (cannot be cancelled any more: it starts in less than {hours} hours)"
+    if item.get("cancel_by"):
+        return f"{text} (can be cancelled until {item['cancel_by']})"
+    return f"{text} (can be cancelled any time before it starts)"
 
 
 def list_my_bookings(ctx: ToolContext, status: str = "UPCOMING", amenity: str | None = None) -> dict:
@@ -273,27 +325,65 @@ def list_my_bookings(ctx: ToolContext, status: str = "UPCOMING", amenity: str | 
                 "slot": b["slot"], "time": f"{slot_row['start']}-{slot_row['end']}", "status": b["status"],
                 "fee_inr": b["fee_inr"]}
         if upcoming:
-            too_late = b["amenity"] in cutoff_amenities and start - now < timedelta(hours=hours)
+            cutoff = b["amenity"] in cutoff_amenities
+            too_late = cutoff and start - now < timedelta(hours=hours)
             item["cancellable"] = not too_late
             if too_late:
                 item["cancel_note"] = f"starts in less than {hours} hours (cut-off)"
+            elif cutoff:
+                # Rule R4, from the rules file: the last moment it can still be cancelled.
+                item["cancel_by"] = fmt_dt(start - timedelta(hours=hours))
         out.append(item)
-    return {"flat_id": ctx.flat_id, "filter": status, "bookings": out}
+    what = {"UPCOMING": "upcoming ", "ALL": "", "CANCELLED": "cancelled "}.get(status, "")
+    what += f"{_amenity(ctx, amenity)['name'].lower()} " if amenity else ""
+    what += "bookings"
+    summary = (f"{what[0].upper()}{what[1:]} of this flat: {'; '.join(_booking_text(ctx, i, hours) for i in out)}."
+               if out else f"This flat has no {what}.")
+    return {"flat_id": ctx.flat_id, "filter": status, "bookings": out, "summary": summary}
 
 
-def _complaint_view(c: sqlite3.Row, detail: bool) -> dict:
+def _visit_window(raw: str) -> str:
+    """'2026-12-02 11:00-13:00' (as stored) -> 'Wed 2 Dec 2026, 11:00-13:00'."""
+    day, _, hours = raw.partition(" ")
+    try:
+        return f"{fmt_day(day)}, {hours}" if hours else fmt_day(day)
+    except ValueError:
+        return raw
+
+
+def _complaint_view(ctx: ToolContext, c: sqlite3.Row, detail: bool) -> dict:
     view = {"complaint_id": c["complaint_id"], "category": c["category"], "location": c["location"],
-            "description": c["description"], "status": c["status"], "raised": fmt_dt(c["created_at"])}
+            "description": c["description"], "status": c["status"], "reported": fmt_dt(c["created_at"])}
     if c["status"] in OPEN_STATUSES:
-        view["visit_by"] = fmt_dt(c["visit_by"]) if c["visit_by"] else None
+        # The next visit when one is booked; otherwise the target time for the first visit, marked as passed once
+        # it is in the past (a passed target is not a visit that is still to come).
         if c["next_visit"]:
-            view["next_visit"] = c["next_visit"]
+            view["next_visit"] = _visit_window(c["next_visit"])
+        elif c["visit_by"]:
+            target = datetime.fromisoformat(c["visit_by"])
+            view["visit_by" if target >= ctx.clock.now() else "visit_target_passed"] = fmt_dt(target)
     if c["resolved_at"]:
         view["resolved"] = fmt_dt(c["resolved_at"])
         view["resolution"] = c["resolution_note"]
     if detail:
         view["updates"] = json.loads(c["updates_json"] or "[]")
     return view
+
+
+def _complaint_text(view: dict) -> str:
+    # "Reported", not "raised": a reply that repeats it must not read as a claim that ServiceMate raised it now.
+    text = (f"{view['complaint_id']} ({view['category']}, {view['location']}: {view['description']}) is "
+            f"{view['status']}, reported {view['reported']}")
+    if view.get("next_visit"):
+        text += f"; next visit {view['next_visit']}"
+    elif view.get("visit_by"):
+        text += f"; a first visit is due by {view['visit_by']}"
+    elif view.get("visit_target_passed"):
+        text += (f"; the target time for a first visit ({view['visit_target_passed']}) has passed and no visit is "
+                 f"booked yet")
+    if view.get("resolved"):
+        text += f"; resolved {view['resolved']}" + (f": {view['resolution']}" if view.get("resolution") else "")
+    return text
 
 
 def list_my_complaints(ctx: ToolContext, status: str = "ALL") -> dict:
@@ -303,14 +393,22 @@ def list_my_complaints(ctx: ToolContext, status: str = "ALL") -> dict:
         rows = [r for r in rows if r["status"] in OPEN_STATUSES]
     elif status == "RESOLVED":
         rows = [r for r in rows if r["status"] not in OPEN_STATUSES]
-    return {"flat_id": ctx.flat_id, "filter": status, "complaints": [_complaint_view(r, False) for r in rows]}
+    views = [_complaint_view(ctx, r, False) for r in rows]
+    what = {"OPEN": "open complaints", "RESOLVED": "resolved complaints"}.get(status, "complaints")
+    summary = (f"{what[0].upper()}{what[1:]} of this flat: {'; '.join(_complaint_text(v) for v in views)}."
+               if views else f"This flat has no {what}.")
+    return {"flat_id": ctx.flat_id, "filter": status, "complaints": views, "summary": summary}
 
 
 def get_complaint_status(ctx: ToolContext, ticket_id: str) -> dict:
     row = ctx.conn.execute("SELECT * FROM complaints WHERE complaint_id = ?", (ticket_id,)).fetchone()
     if row is None or row["flat_id"] != ctx.flat_id:
         raise ToolError("NOT_FOUND", f"No complaint {ticket_id} under your flat")
-    return _complaint_view(row, True)
+    view = _complaint_view(ctx, row, True)
+    summary = f"{_complaint_text(view)}."
+    if view["updates"]:
+        summary += " Updates: " + " ".join(f"{fmt_dt(u['at'])}: {u['note'].rstrip('.')}." for u in view["updates"])
+    return {**view, "summary": summary}
 
 
 def search_faq(ctx: ToolContext, query: str) -> dict:
@@ -384,9 +482,17 @@ def book_amenity(ctx: ToolContext, amenity: str, date: str, slot: str, idempoten
         ctx.conn.execute("INSERT INTO bookings VALUES (?,?,?,?,?,?,?,?,?,NULL)",
                          (booking_id, ctx.resident_id, ctx.flat_id, amenity, day.isoformat(), slot, "CONFIRMED",
                           a["fee_inr"], ctx.clock.now().isoformat(timespec="minutes")))
+        r4 = _rule(ctx, "R4")
+        if amenity not in r4["applies_to"]:
+            cancel_rule = "can be cancelled any time before it starts"
+        elif start - ctx.clock.now() < timedelta(hours=r4["hours"]):
+            cancel_rule = f"cannot be cancelled: it starts in less than {r4['hours']} hours"
+        else:
+            cancel_rule = (f"can be cancelled until {fmt_dt(start - timedelta(hours=r4['hours']))} "
+                           f"({r4['hours']} hours before it starts)")
         return {"booking_id": booking_id, "amenity": amenity, "date": day.isoformat(), "day": fmt_day(day),
                 "slot": slot, "time": _slot_label(amenity, slot_row), "status": "CONFIRMED", "fee_inr": a["fee_inr"],
-                "fee_note": "added to the next maintenance bill" if a["paid"] else "free"}
+                "fee_note": "added to the next maintenance bill" if a["paid"] else "free", "cancel_rule": cancel_rule}
 
     return _idempotent(ctx, "book_amenity", idempotency_key, {"amenity": amenity, "date": date, "slot": slot}, write)
 
@@ -422,7 +528,7 @@ def raise_complaint(ctx: ToolContext, category: str, description: str, location:
                                      "('OPEN', 'IN_PROGRESS') ORDER BY created_at", (ctx.flat_id, category)).fetchone()
         if open_same is not None:
             raise ToolError("DUPLICATE_OPEN", f"There is already an open {category} complaint for your flat",
-                            {"existing": _complaint_view(open_same, False)})
+                            {"existing": _complaint_view(ctx, open_same, False)})
         now = ctx.clock.now()
         hours = ctx.rules["complaint_sla_hours"][category]
         complaint_id = next_id(ctx.conn, "complaints", "complaint_id", "C-")

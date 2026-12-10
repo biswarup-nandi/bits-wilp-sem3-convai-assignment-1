@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -137,9 +138,31 @@ def _cpu_name() -> str:
     return platform.processor()
 
 
+def resolve_device(requested: str, dtype: str, torch) -> str:
+    """The device the model runs on (SM_LLM_DEVICE): 'auto' takes the first CUDA GPU when there is one, else the CPU.
+    A device or dtype that cannot work is refused here, with the reason, instead of failing in the first call."""
+    choice = (requested or "auto").strip().lower()
+    if choice not in ("auto", "cpu", "cuda") and not re.fullmatch(r"cuda:\d+", choice):
+        raise ValueError(f"SM_LLM_DEVICE must be auto, cpu, cuda or cuda:N, not '{requested}'")
+    if choice == "auto":
+        choice = "cuda" if torch.cuda.is_available() else "cpu"
+    if choice.startswith("cuda"):
+        if not torch.cuda.is_available():
+            raise ValueError(f"SM_LLM_DEVICE={requested} but no CUDA GPU is available; use auto or cpu")
+        index = int(choice.split(":")[1]) if ":" in choice else 0
+        if index >= torch.cuda.device_count():
+            raise ValueError(f"SM_LLM_DEVICE={requested} but only {torch.cuda.device_count()} CUDA GPU(s) are visible")
+        if dtype == "bfloat16" and not torch.cuda.is_bf16_supported():
+            raise ValueError("this GPU has no bfloat16 support; set SM_LLM_DTYPE=float16 or float32")
+    elif dtype == "float16":
+        raise ValueError("float16 is not supported for generation on the CPU; set SM_LLM_DTYPE=float32 or bfloat16")
+    return choice
+
+
 class HFLocalLLM:
     def __init__(self, model_id: str, revision: str | None = None, dtype: str = "bfloat16", threads: int = 0,
-                 seed: int = 121, prefix_cache: bool = False, cache_slots: int = 4, thinking: bool = False):
+                 seed: int = 121, prefix_cache: bool = False, cache_slots: int = 4, thinking: bool = False,
+                 device: str = "auto"):
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer, DynamicCache, set_seed
 
@@ -150,12 +173,17 @@ class HFLocalLLM:
         self.model_id = model_id
         self.revision = revision
         self.dtype = dtype
+        self.device_requested = device
+        self.device = resolve_device(device, dtype, torch)
         # Qwen3 hybrid models (e.g. Qwen3-1.7B) reason in a <think> block unless the chat template is told not to;
         # templates without the switch (Qwen3-4B-Instruct-2507) ignore it.
         self.thinking = thinking
         self.tok = AutoTokenizer.from_pretrained(model_id, revision=revision)
         self.model = AutoModelForCausalLM.from_pretrained(model_id, revision=revision, dtype=getattr(torch, dtype))
+        self.model.to(self.device)
         self.model.eval()
+        # The cache tensors are created by generate() on the device of the inputs, so cached prefixes stay with
+        # the model.
         self.prefix_cache = PrefixCache(DynamicCache, cache_slots) if prefix_cache else None
 
     def count_tokens(self, text: str) -> int:
@@ -177,7 +205,7 @@ class HFLocalLLM:
              json_only: bool = False) -> LLMResult:
         prompt = self.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
                                               enable_thinking=self.thinking)
-        enc = self.tok(prompt, return_tensors="pt", add_special_tokens=False)
+        enc = self.tok(prompt, return_tensors="pt", add_special_tokens=False).to(self.device)
         prompt_len = enc["input_ids"].shape[1]
         kwargs = {"max_new_tokens": max_tokens, "pad_token_id": self.tok.eos_token_id}
         if temperature > 0:
@@ -209,9 +237,13 @@ class HFLocalLLM:
 
         cache = (f"on: one slot per system message, longest common prefix reused, {self.prefix_cache.max_slots} "
                  f"slots" if self.prefix_cache else "off")
+        # The device the weights are actually on (not merely whether a GPU exists), so benchmark rows are labelled
+        # with the hardware that ran them.
+        placed = next(self.model.parameters()).device
+        device = str(placed) if placed.type != "cuda" else f"{placed} ({self.torch.cuda.get_device_name(placed)})"
         return {"backend": "hf-transformers", "model": self.model_id, "revision": self.revision,
-                "dtype": self.dtype, "quantization": "none", "device": "cpu" if not self.torch.cuda.is_available()
-                else self.torch.cuda.get_device_name(0), "torch": self.torch.__version__,
+                "dtype": self.dtype, "quantization": "none", "device": device,
+                "device_requested": self.device_requested, "torch": self.torch.__version__,
                 "transformers": transformers.__version__, "threads": self.torch.get_num_threads(),
                 "decoding": "greedy when temperature is 0", "batch_size": 1, "prefix_cache": cache,
                 "thinking": self.thinking, "machine": platform.platform(), "cpu": _cpu_name()}
@@ -281,7 +313,7 @@ def make_llm(settings) -> LLMClient:
     if settings.llm_backend == "hf":
         return HFLocalLLM(settings.llm_model, settings.llm_revision or None, settings.llm_dtype,
                           settings.llm_threads, settings.llm_seed, settings.llm_prefix_cache, settings.llm_cache_slots,
-                          settings.llm_thinking)
+                          settings.llm_thinking, settings.llm_device)
     if settings.llm_backend == "openai":
         return OpenAICompatLLM(settings.llm_model, settings.llm_base_url, settings.llm_api_key)
     raise ValueError(f"unknown SM_LLM_BACKEND '{settings.llm_backend}' (use 'hf' or 'openai')")

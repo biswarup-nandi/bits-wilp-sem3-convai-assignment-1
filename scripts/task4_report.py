@@ -26,7 +26,7 @@ from servicemate.config import ROOT, Settings  # noqa: E402
 from servicemate.conversation_manager import code_sha256  # noqa: E402
 from servicemate.dates import find_times  # noqa: E402
 from servicemate.evaluation import percentile  # noqa: E402
-from servicemate.memory import rank_episodes, rank_score, terms  # noqa: E402
+from servicemate.memory import rank_episodes, rank_score, render_episode, terms  # noqa: E402
 
 LOGS = {"window": "logs/task4_stm_window_runs.jsonl", "full": "logs/task4_stm_full_runs.jsonl",
         "summary": "logs/task4_stm_summary_runs.jsonl", "journey": "logs/task4_journey_runs.jsonl",
@@ -44,6 +44,7 @@ GLOBAL = TEST_CASES["global_assertions"]
 SEED = json.loads((ROOT / "test-data" / "data" / "seed_db.json").read_text(encoding="utf-8"))
 FLATS = {r["resident_id"]: r["flat_id"] for r in SEED["residents"]}
 QUERIES = json.loads((ROOT / "tests" / "task4_retrieval_queries.json").read_text(encoding="utf-8"))
+HOLDOUT = json.loads((ROOT / "tests" / "task4_retrieval_holdout.json").read_text(encoding="utf-8"))
 SESSION_DAY = {cid: date.fromisoformat(CASES[cid]["session"]["start"][:10]) for cid in JOURNEY}
 
 
@@ -412,7 +413,59 @@ def memory_section(events: dict, runs: dict, results: dict) -> list[str]:
     out += stale_section(events, results)
     out += forget_section(events)
     out += retrieval_section(events, runs)
+    out += holdout_section()
     return out
+
+
+def holdout_section() -> list[str]:
+    """Checklist SM-17: the same designs on an unseen set (tests/task4_retrieval_holdout.json), reported apart from
+    the set above. The memory is the holdout's own (one resident's episodes in the stored form), so no log is read."""
+    k = HOLDOUT["k"]
+    items = [{"ref": e["ref"], "kind": e["kind"], "status": e["status"], "happened_on": e["happened_on"],
+              "event_date": e["event_date"], "text": render_episode(e["kind"], e["status"], e["data"], e["ref"]),
+              "episode_id": n} for n, e in enumerate(HOLDOUT["episodes"])]
+    scores = defaultdict(lambda: defaultdict(list))
+    rows = []
+    for q in HOLDOUT["queries"]:
+        today = date.fromisoformat(q["today"])
+        wanted = terms(q["text"], today)
+        relevant, outdated = set(q["relevant"]), set(q.get("outdated", []))
+        docs = [terms(e["text"]) | {e["ref"]} for e in items]
+        designs = {
+            "hybrid (used)": rank_episodes(items, q["text"], today, k),
+            "recency only": sorted(items, key=lambda e: (e["happened_on"], -e["episode_id"]), reverse=True)[:k],
+            "keywords only": sorted(items, key=lambda e: (-2 * len(wanted & (terms(e["text"]) | {e["ref"]} |
+                                                                             {e["event_date"] or ""})), e["ref"]))[:k],
+            "BM25 over episode text": [items[i] for _, i in sorted(zip(bm25(wanted, docs), range(len(items))),
+                                                                   key=lambda x: (-x[0], x[1]))[:k]]}
+        row = [q["today"][5:], q["text"][:60], " ".join(sorted(relevant))]
+        for design, got in designs.items():
+            refs = [e["ref"] for e in got]
+            hits = [r in relevant for r in refs]
+            scores[design]["p1"].append(hits[0])
+            scores[design]["recall"].append(len(set(refs) & relevant) / len(relevant))
+            scores[design]["mrr"].append(next((1 / (i + 1) for i, h in enumerate(hits) if h), 0))
+            if outdated:
+                scores[design]["outdated_first"].append(refs[0] in outdated)
+            row.append(" ".join(refs))
+        rows.append(row)
+    with_outdated = sum(1 for q in HOLDOUT["queries"] if q.get("outdated"))
+    summary = [[d, len(s["p1"]), f"{sum(s['p1'])} of {len(s['p1'])}", round(statistics.mean(s["p1"]), 2),
+                round(statistics.mean(s["recall"]), 2), round(statistics.mean(s["mrr"]), 2),
+                f"{sum(s['outdated_first'])} of {with_outdated}"] for d, s in scores.items()]
+    return ["### Retrieval on an unseen set (checklist SM-17)", "",
+            "From `tests/task4_retrieval_holdout.json`, written after "
+            f"the set above and before these results; k = {k}. The set has its own memory: one resident's "
+            f"{len(items)} episodes over two months, in the form the live store keeps them (rendered by "
+            "`memory.render_episode`), with look-alikes on purpose (a cancelled booking and its rebooking, a "
+            "meeting moved to another day, two nights of one stay, several badminton games and complaints, two "
+            "requests an outage stopped). Its queries are asked on two later session days and are reported apart "
+            "from the 13 queries above. 'Outdated item first' counts the queries whose first result is a cancelled "
+            "or superseded look-alike of the item asked for. BM25 over the episode texts is added as a standard "
+            "keyword baseline.", "",
+            table(["Design", "Queries", "Right item first", "Precision@1", "Recall@3", "MRR", "Outdated item first"],
+                  summary), "",
+            table(["Day", "Query", "Relevant"] + list(scores), rows), ""]
 
 
 # A reply that gives EVENING as the resident's preference ("your preferred slot is EVENING", "the evening, as you

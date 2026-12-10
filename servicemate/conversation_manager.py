@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from . import __version__, follow_up
-from .agent import ReActAgent, findings, record_observation, slot_status, summarize
+from .agent import ReActAgent, findings, record_observation, required_facts, slot_status, summarize
 from .baseline import PlanOnceAgent
 from .claims import unverified_claims
 from .config import ROOT, Settings
@@ -50,10 +50,27 @@ RETRY_REQUEST = re.compile(r"\b(?:try (?:it )?(?:again|once more|one more time)|
 BOOKING_WORDS = re.compile(r"\b(?:book|reserve|another|again|new)\b", re.I)
 CANCEL_WORDS = re.compile(r"\bcancel", re.I)
 MOVE_WORDS = re.compile(r"\b(?:move|shift|reschedule|postpone|prepone|swap|instead|change)\b", re.I)
+INSTEAD_WORD = re.compile(r"\binstead\b", re.I)
 GENERIC_RECALL = re.compile(r"\b(?:remember|know|saved|stored|kept|have)\b[\w\s']{0,20}\babout me\b|"
-                            r"\bwhat do you remember\b|\bwhat (?:have you|do you have) (?:saved|stored|on me)\b", re.I)
+                            r"\bwhat (?:do |did )?you (?:remember|have (?:saved|stored|on me))\b|"
+                            r"\bwhat (?:have you|do you have) (?:saved|stored|on me)\b", re.I)
 SYSTEM_NAMES = {"book_amenity": ("booking system", "booked"), "cancel_booking": ("booking system", "cancelled"),
                 "raise_complaint": ("complaint system", "raised")}
+# A read that did not respond: a pattern that shows the reply mentions what could not be checked, and the thing itself.
+STILL_DOWN = {"check_dues": (r"\bdues\b|\bbills?\b", "your dues"),
+              "check_availability": (r"availab|\bfree\b|\bslots?\b|guest room|clubhouse|\bcourt\b|\bhall\b",
+                                     "the availability"),
+              "list_my_bookings": (r"\bbookings?\b", "your bookings"),
+              "list_my_complaints": (r"complaint", "your complaints"),
+              "get_complaint_status": (r"complaint|ticket", "the complaint's status")}
+FEE_IN_SUMMARY = re.compile(r"\(₹([\d,]+),")
+# The reads a request needs: if one of them did not respond in this turn, the reply says so (FT-05).
+ASKED_READS = {"check_dues": ("check_dues",), "check_availability": ("check_availability",),
+               "book_amenity": ("check_availability", "check_dues"), "cancel_booking": ("list_my_bookings",),
+               "reschedule_booking": ("list_my_bookings", "check_availability"), "list_bookings": ("list_my_bookings",),
+               "complaint_status": ("list_my_complaints", "get_complaint_status"),
+               "raise_complaint": ("list_my_complaints",)}
+NO_ANSWER = "Sorry, I couldn't put that answer together reliably. Please ask again or contact the society office."
 
 
 def load_json(path: Path):
@@ -109,7 +126,13 @@ def confirmation_question(actions: list[PendingAction]) -> str:
     if len(actions) == 1:
         return f"Shall I {actions[0].summary}? Please reply yes to confirm or no to cancel."
     items = "; ".join(f"{i}) {a.summary}" for i, a in enumerate(actions, 1))
-    return f"Shall I do the following: {items}? Please reply yes to confirm all of it or no to cancel."
+    # Several paid bookings: their total, and for a stay of several nights the check-out (MS-03).
+    fees = [int(m.group(1).replace(",", "")) for a in actions if a.tool == "book_amenity"
+            for m in [FEE_IN_SUMMARY.search(a.summary)] if m]
+    total = f" The fees come to ₹{sum(fees):,} in total, added to your next maintenance bill." if len(fees) > 1 else ""
+    nights = sorted(a.args["date"] for a in actions if a.tool == "book_amenity" and a.args.get("amenity") == "GUEST_ROOM")
+    stay = f" Check-out is on {fmt_day(_next_day(nights[-1]))} at 11:00." if len(nights) > 1 else ""
+    return f"Shall I do the following: {items}?{total}{stay} Please reply yes to confirm all of it or no to cancel."
 
 
 def _past(summary: str) -> str:
@@ -178,7 +201,7 @@ class ConversationManager:
         agent_class = {"react": ReActAgent, "baseline": PlanOnceAgent}[settings.agent]
         self.agent = agent_class(self.llm, self.executor, self.registry, prompts, settings, self.log, context,
                                  self.catalog)
-        self.responder = Responder(self.llm, prompts, settings, self.log, context)
+        self.responder = Responder(self.llm, prompts, settings, self.log, context, clock=self.clock)
         self.stm = ShortTermMemory(settings.stm_strategy, settings.history_window_messages, self.catalog,
                                    llm=self.llm, log=self.log, context=context, max_tokens=settings.max_tokens_summary)
         self.log.bind(case_id=case_id, session_id=self.session_id, resident_id=resident_id,
@@ -320,7 +343,20 @@ class ConversationManager:
           about it;
         * a cancellation read as a move ("cancel the one on the 19th then", after a reply that said a booking must
           be cancelled to make room): a message that says cancel, names the booking and has no word for moving or
-          booking asks only for the cancellation; a new booking is the resident's next request."""
+          booking asks only for the cancellation; a new booking is the resident's next request.
+        And one the message itself corrects: "cancel X and book Y instead" with the dependency left out gets it
+        (condition instead_of_first, as the understand prompt asks), so Y is never proposed without X (MA-03)."""
+        names = [i.name for i in nlu.intents]
+        if INSTEAD_WORD.search(text) and "cancel_booking" in names and \
+                not any(i.condition or i.depends_on is not None for i in nlu.intents):
+            first = names.index("cancel_booking")
+            later = [i for i in nlu.intents[first + 1:] if i.name == "book_amenity"]
+            if later:
+                later[0].condition, later[0].depends_on = "instead_of_first", first
+                self.log.write("nlu_reinterpreted", stage="understand",
+                               component="conversation_manager.ConversationManager._reinterpret",
+                               before=names, after=names, reason="'instead': the booking is wanted only in place of "
+                                                                 "the cancelled one (condition instead_of_first)")
         if BOOKING_WORDS.search(text):
             return nlu
         moves = [i for i in nlu.intents if i.name == "reschedule_booking"]
@@ -589,7 +625,7 @@ class ConversationManager:
             # Kept, or brought up to date if an earlier session kept it: it failed again today, in this session.
             written = self.memory.record_event(
                 self.resident_id, today, "failed_request", "NOT_DONE",
-                {"action": summarize(tool, args, self.catalog, []), "on": today.isoformat(),
+                {"action": summarize(tool, args, self.catalog, [], self.flat_id), "on": today.isoformat(),
                  "reason": f"{follow_up.SERVICE_NAMES[missing[0]]} was not responding", "tool": tool, "args": args,
                  "session": self.session_id, "outcome": "not_done", "offers": 0},
                 ref=ref, event_date=args.get("date"))
@@ -794,6 +830,141 @@ class ConversationManager:
         return {"done_ids": done,
                 "claim_check": self._claim_check(results, known_text) if session or changes_ran else None}
 
+    @staticmethod
+    def _not_found(text: str, results: list[dict]) -> list[str]:
+        """IDs the resident typed that the tools did not return for their flat. A typed ID proves nothing (rule R5),
+        so the answer says plainly that it is not theirs (BR-04) instead of calling it 'your booking'."""
+        ok = [r for r in results if r.get("status") == "OK"]
+        owned = set(ID_PATTERN.findall(json.dumps([r.get("result") for r in ok], default=str)))
+        out = []
+        for ref in dict.fromkeys(ID_PATTERN.findall(text)):
+            if ref in owned:
+                continue
+            if ref.startswith("BK-"):
+                lists = [(r.get("args") or {}).get("status") or "UPCOMING" for r in ok
+                         if r["tool"] == "list_my_bookings" and not (r.get("args") or {}).get("amenity")]
+                if "ALL" in lists:
+                    out.append(f"There is no booking {ref} under your flat.")
+                elif "UPCOMING" in lists:
+                    out.append(f"{ref} is not one of your upcoming bookings.")
+            elif any(r["tool"] == "list_my_complaints" and ((r.get("args") or {}).get("status") or "ALL") == "ALL"
+                     for r in ok):
+                out.append(f"There is no complaint {ref} under your flat.")
+        return out
+
+    @staticmethod
+    def _required(results: list[dict], not_found: list[str], nlu) -> list[dict]:
+        """The facts the answer must state (agent.required_facts), and each ID the resident typed that is not theirs."""
+        out = required_facts(results, {i.name for i in nlu.intents})
+        for sentence in not_found:
+            ref = ID_PATTERN.search(sentence).group(0)
+            out.append({"kind": "id", "value": ref, "label": f"that {ref} is not under their flat", "source": sentence})
+        return out
+
+    @staticmethod
+    def _offer(results: list[dict], nlu) -> tuple[str, str]:
+        """A question the answer must end with, and the pattern that shows the reply already asks it.
+        * The resident asked whether a slot is free and it can be booked: offer to book it (MA-01). Not when the slot
+          is taken or outside the booking window, the monthly clubhouse limit is reached, or overdue dues block a paid
+          amenity.
+        * The resident reported a problem in a category that already has an open complaint: rule R6 raises a new one
+          only if the resident says it is a different problem, so ask (BR-06).
+        * The resident asked to cancel or move a booking without saying which, and several can be: ask which
+          (MD-03), unless the reply already asks something."""
+        for i in nlu.intents:
+            if i.name in ("cancel_booking", "reschedule_booking") and not i.slots.get("booking_ref"):
+                ids = list(dict.fromkeys(b["booking_id"] for r in results if r["tool"] == "list_my_bookings" and
+                                         r.get("status") == "OK" for b in r["result"].get("bookings", [])
+                                         if b.get("cancellable")))
+                if len(ids) > 1:
+                    verb = "cancel" if i.name == "cancel_booking" else "move"
+                    return f"Which booking would you like to {verb}: {', '.join(ids[:-1])} or {ids[-1]}?", r"\?"
+        for i in nlu.intents:
+            category = i.slots.get("category") if i.name == "raise_complaint" else None
+            if not category:
+                continue
+            for r in results:
+                found = (r.get("result") or {}).get("complaints", []) if r.get("status") == "OK" and \
+                    r["tool"] == "list_my_complaints" else \
+                    [(r.get("details") or {}).get("existing") or {}] if r.get("error") == "DUPLICATE_OPEN" else []
+                same = [c for c in found if c.get("category") == category and c.get("status") in ("OPEN", "IN_PROGRESS")]
+                if same:
+                    return (f"Is this a different problem from {same[0]['complaint_id']}? If it is, I can raise a new "
+                            f"complaint for it.", r"\bdifferent (?:problem|issue)\b|\bsame (?:problem|issue)\b|"
+                                                  r"\b(?:raise|log|register) a (?:new|separate|second)\b")
+        if not any(i.name == "check_availability" for i in nlu.intents):
+            return "", ""
+        checks = [r for r in results if r["tool"] == "check_availability" and r.get("status") == "OK"]
+        data = checks[-1]["result"] if checks else {}
+        requested = data.get("requested")
+        capped = "monthly_used" in data and data["monthly_used"] >= data["monthly_cap"]
+        if not requested or requested["status"] != "FREE" or not data["booking_window"]["ok"] or capped:
+            return "", ""
+        dues = [r for r in results if r["tool"] == "check_dues" and r.get("status") == "OK"]
+        if dues and dues[-1]["result"].get("paid_bookings_blocked") and data["amenity"] in ("CLUBHOUSE", "GUEST_ROOM"):
+            return "", ""
+        return "Would you like me to book it?", ""
+
+    @staticmethod
+    def _past_cutoff(results: list[dict], nlu) -> list[dict]:
+        """The resident asked to cancel or move, and a booking of theirs is past its cancellation cut-off: the text
+        before the confirmation question names it by ID (MA-03), since the question only names what will be done."""
+        if not any(i.name in ("cancel_booking", "reschedule_booking") for i in nlu.intents):
+            return []
+        out = []
+        for r in results:
+            if r["tool"] != "list_my_bookings" or r.get("status") != "OK":
+                continue
+            for b in r["result"].get("bookings", []):
+                if b.get("cancellable") is False and not any(f["value"] == b["booking_id"] for f in out):
+                    out.append({"kind": "id", "value": b["booking_id"], "source": r["result"]["summary"],
+                                "label": f"{b['booking_id']}, which can no longer be cancelled"})
+        return out
+
+    @staticmethod
+    def _answer_fallback(results: list[dict], not_found: list[str], default: str) -> str:
+        """The template for an answer whose reply failed its checks: the tools' own summaries, when there are any."""
+        said = list(dict.fromkeys(not_found + [r["result"]["summary"] for r in results if r.get("status") == "OK"
+                                               and (r.get("result") or {}).get("summary")]))
+        if not said:
+            return default
+        if any(r.get("status") == "UNAVAILABLE" for r in results):
+            said.append("Some of it could not be checked because a system is not responding; please try again later "
+                        "or contact the society office (Mon-Sat 10:00-18:00).")
+        return " ".join(said)
+
+    def _still_down(self, actions: list[PendingAction]) -> list[dict]:
+        """Reads that did not respond in the turn that proposed these changes (FT-05: the dues). The reply to the
+        confirmation still says that this information is not available; it is not tried again here."""
+        turns = {a.created_turn for a in actions}
+        seen = [o for o in self.state.observations if o.get("turn") in turns]
+        ok = {o["tool"] for o in seen if o.get("status") == "OK"}
+        return self._down_facts([o["tool"] for o in seen if o.get("status") == "UNAVAILABLE" and o["tool"] not in ok],
+                                still=True)
+
+    @staticmethod
+    def _down_now(results: list[dict], nlu) -> list[dict]:
+        """Reads the resident's request needed that did not respond in this turn and were not answered later in it:
+        the reply must say that this information is not available (FT-05 turn 1)."""
+        wanted = {t for i in nlu.intents for t in ASKED_READS.get(i.name, ())}
+        down = [r["tool"] for n, r in enumerate(results) if r.get("status") == "UNAVAILABLE" and r["tool"] in wanted
+                and not any(x["tool"] == r["tool"] and x.get("status") == "OK" for x in results[n + 1:])]
+        return ConversationManager._down_facts(down)
+
+    @staticmethod
+    def _down_facts(tools: list[str], still: bool = False) -> list[dict]:
+        out = []
+        for tool in dict.fromkeys(tools):
+            if tool not in STILL_DOWN:
+                continue
+            word, what = STILL_DOWN[tool]
+            out.append({"kind": "pattern", "value": word,
+                        "label": f"that {what} could {'still ' if still else ''}not be checked",
+                        "source": f"I {'still ' if still else ''}couldn't check {what}{'' if still else ' right now'} "
+                                  f"because that system is not responding; please try again later or contact the "
+                                  f"society office (Mon-Sat 10:00-18:00)."})
+        return out
+
     # ------------------------------------------------------------------ pattern handlers
     def _do_confirm_pending(self, text, nlu, resumed):
         awaiting = self.state.actions(AWAITING)
@@ -821,10 +992,12 @@ class ConversationManager:
             # error instead of only reporting it, so the reply can offer what is still possible.
             seed = [{"turn": self.state.turn, "tool": a.tool, "args": a.args, **(a.result or {})} for a in failed]
             return self._agent_reply(text, nlu, resumed, seed=seed, executed=results)
-        return self.responder.compose(kind="action_result", user_text=text, facts={"actions": results},
-                                      **self._stm(notes=False), done_ids=self._done_ids(results),
-                                      fallback=self._results_text(results), component=component,
-                                      claim_check=self._claim_check())
+        down = self._still_down(awaiting)
+        facts = {"actions": results, **({"still_not_available": [d["source"] for d in down]} if down else {})}
+        return self.responder.compose(kind="action_result", user_text=text, facts=facts,
+                                      **self._stm(notes=False), done_ids=self._done_ids(results), required=down,
+                                      fallback=" ".join([self._results_text(results)] + [d["source"] for d in down]),
+                                      component=component, claim_check=self._claim_check())
 
     def _do_memory_consent(self, text, nlu, resumed):
         request, self.state.consent_request = self.state.consent_request, None
@@ -1051,14 +1224,17 @@ class ConversationManager:
             self.log.write("plan", stage="plan", component=component, note="direct call failed: the agent re-plans",
                            errors=[{"tool": r["tool"], "error": r.get("error")} for r in errors])
             return self._agent_reply(text, nlu, resumed, seed=results, component=component)
-        facts = {"findings": findings(results), "results": [{k: v for k, v in r.items() if k != "turn"} for r in results]}
+        not_found = self._not_found(text, results)
+        facts = {"findings": not_found + findings(results),
+                 "results": [{k: v for k, v in r.items() if k != "turn"} for r in results]}
         if resumed:
             facts["resumed_actions"] = resumed
         return self.responder.compose(kind="answer", user_text=text, facts=facts, **self._stm(),
                                       **self._guard(resumed + results, changes_ran=bool(resumed)), component=component,
-                                      fallback=self._with_resumed("Sorry, I couldn't put that answer together "
-                                                                  "reliably. Please ask again or contact the society "
-                                                                  "office.", resumed))
+                                      required=self._required(results, not_found, nlu) + self._down_now(results, nlu),
+                                      offer=self._offer(results, nlu),
+                                      fallback=self._with_resumed(self._answer_fallback(results, not_found, NO_ANSWER),
+                                                                  resumed))
 
     @staticmethod
     def _match_complaint(complaints: list[dict], hint: str) -> str | None:
@@ -1132,22 +1308,33 @@ class ConversationManager:
                                      "depends_on_previous": a.depends_on_previous} for a in actions])
             self._save("pending_created")
             facts["about_to_ask"] = [a.summary for a in actions]
+            required = self._past_cutoff(result.observations, nlu) + self._down_now(result.observations, nlu)
+            # The template, if the model's text fails its checks, still states the facts the text must give (FT-05).
+            fallback = " ".join(["I've checked the details."] + list(dict.fromkeys(f["source"] for f in required)))
             return self.responder.compose(kind="ask_confirmation", user_text=text, facts=facts,
                                           **self._stm(notes=False), done_ids=done_ids,
-                                          component=component, fallback=self._with_resumed("I've checked the details.",
-                                                                                           resumed),
-                                          suffix=confirmation_question(actions))
+                                          component=component, fallback=self._with_resumed(fallback, resumed),
+                                          required=required, suffix=confirmation_question(actions))
         kind = {"answer": "answer", "refuse": "refuse"}.get(result.kind, "gave_up")
+        not_found = self._not_found(text, result.observations) if kind == "answer" else []
+        facts["findings"] = not_found + facts["findings"]
+        sorry = ("Sorry, I couldn't complete that request, and nothing was changed. Please try again or contact the "
+                 "society office (Mon-Sat 10:00-18:00).")
         if executed is not None:
             fallback = self._results_text(executed)
+        elif kind == "answer":
+            fallback = self._with_resumed(self._answer_fallback(result.observations, not_found, sorry), resumed)
         else:
-            fallback = self._with_resumed("Sorry, I couldn't complete that request, and nothing was changed. Please "
-                                          "try again or contact the society office (Mon-Sat 10:00-18:00).", resumed)
+            fallback = self._with_resumed(sorry, resumed)
+        answer = kind == "answer"
         return self.responder.compose(kind=kind, user_text=text, facts=facts, **self._stm(),
                                       **self._guard((executed if executed is not None else resumed) +
                                                     result.observations, memory_text,
                                                     changes_ran=executed is not None or bool(resumed)),
-                                      fallback=fallback, component=component)
+                                      required=(self._required(result.observations, not_found, nlu) if answer else []) +
+                                      (self._down_now(result.observations, nlu) if kind != "refuse" else []),
+                                      offer=self._offer(result.observations, nlu) if answer and executed is None
+                                      else ("", ""), fallback=fallback, component=component)
 
     def _do_small_talk(self, text, nlu, resumed):
         component = "conversation_manager.ConversationManager._do_small_talk"

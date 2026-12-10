@@ -21,7 +21,7 @@ Every log below holds real runs of `scripts/run_case.py` (or of the benchmark). 
 | logs/task4_privacy_runs.jsonl | run-20261206-232836 | 61296 | 92c230106fea | notes | P0_clean | 4,000 | priority | - | 8 | PRIV-01 OOS-02 BR-04 MD-01 FT-08 |
 | logs/task4_prefill_benchmark.jsonl | run-20261207-001700 | - | 92c230106fea | notes | P0_clean | 4,000 | priority | - | 16 | Task 4(e): prompt-size benchmark |
 
-Code SHA-256 of the files in this repository now: `ade7d92eeac1`.
+Code SHA-256 of the files in this repository now: `8d5977a1dca5`.
 
 ## 4(a) Conversation state after each turn (from the `state_saved` snapshots)
 
@@ -286,6 +286,62 @@ Short-term tokens = the conversation part plus the notes or summary part of each
 | RC-S4 | Is the Christmas dinner booking still on? | BK-0011 | BK-0011 BK-0010 C-0004 | BK-0011 BK-0010 C-0004 | BK-0011 BK-0008 BK-0009 | BK-0011 BK-0010 BK-0010 | Can you book the clubhouse on the 26th e \| Booking BK-0010 (clubhouse hall, Sat 19  \| The clubhouse hall on Sat 26 Dec 2026, E |
 | RC-S4 | Did I cancel anything this month? | BK-0010 | BK-0011 BK-0010 C-0004 | BK-0011 BK-0010 C-0004 | BK-0008 BK-0009 BK-0010 | BK-0011 BK-0010 BK-0010 | Yes, cancel it. \| The clubhouse hall on Sat 26 Dec 2026, E \| Slots: MORNING 09:00-13:00, AFTERNOON 13 |
 | RC-S4 | What was the clubhouse booking for my daughter? | BK-0008 | BK-0008 BK-0011 BK-0010 | BK-0011 BK-0010 C-0004 | BK-0008 BK-0010 BK-0011 | BK-0008 BK-0008 BK-0011 | Is the clubhouse free this Saturday even \| Your daughter's birthday party at the cl \| The clubhouse hall on Saturday, 5th Dece |
+
+### Retrieval on an unseen set (checklist SM-17)
+
+From `tests/task4_retrieval_holdout.json`, written after the set above and before these results; k = 3. The set has its own memory: one resident's 18 episodes over two months, in the form the live store keeps them (rendered by `memory.render_episode`), with look-alikes on purpose (a cancelled booking and its rebooking, a meeting moved to another day, two nights of one stay, several badminton games and complaints, two requests an outage stopped). Its queries are asked on two later session days and are reported apart from the 13 queries above. 'Outdated item first' counts the queries whose first result is a cancelled or superseded look-alike of the item asked for. BM25 over the episode texts is added as a standard keyword baseline.
+
+| Design | Queries | Right item first | Precision@1 | Recall@3 | MRR | Outdated item first |
+|---|---|---|---|---|---|---|
+| hybrid (used) | 42 | 36 of 42 | 0.86 | 0.92 | 0.89 | 0 of 7 |
+| recency only | 42 | 3 of 42 | 0.07 | 0.14 | 0.12 | 0 of 7 |
+| keywords only | 42 | 29 of 42 | 0.69 | 0.86 | 0.79 | 3 of 7 |
+| BM25 over episode text | 42 | 30 of 42 | 0.71 | 0.89 | 0.79 | 1 of 7 |
+
+| Day | Query | Relevant | hybrid (used) | recency only | keywords only | BM25 over episode text |
+|---|---|---|---|---|---|---|
+| 12-08 | Is my son's birthday party booking still on? | BK-0105 | BK-0105 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0105 BK-0101 BK-0102 | BK-0105 BK-0101 BK-0102 |
+| 12-08 | How many guests did I say for the party on the 12th? | BK-0105 | BK-0105 BK-0109 BK-0108 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0105 BK-0101 BK-0102 | BK-0101 BK-0105 BK-0103 |
+| 12-08 | When is the book club meeting now? | BK-0107 | BK-0107 BK-0106 BK-0111 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0106 BK-0107 BK-0101 | BK-0107 BK-0106 BK-0101 |
+| 12-08 | Did I cancel the book club booking on the 20th? | BK-0106 | BK-0106 BK-0107 BK-0111 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0106 BK-0107 BK-0101 | BK-0107 BK-0106 BK-0101 |
+| 12-08 | Which nights is the guest room booked for my parents? | BK-0108 BK-0109 | BK-0109 BK-0108 BK-0103 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0102 BK-0103 BK-0108 | BK-0103 BK-0108 BK-0109 |
+| 12-08 | Has the balcony light been fixed yet? | C-0102 | C-0102 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0102 BK-0101 BK-0102 | C-0102 BK-0101 BK-0102 |
+| 12-08 | When will the electrician come about the flickering light? | C-0102 | C-0102 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0102 BK-0101 BK-0102 | C-0102 BK-0101 BK-0102 |
+| 12-08 | What happened with my complaint about the noisy neighbours u | C-0103 | REQ-HOUSEKEEPING-STAIRS C-0104 C-0105 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0101 C-0102 C-0103 | C-0102 C-0101 C-0104 |
+| 12-08 | Was the dripping tap in the bathroom sorted out? | C-0101 | C-0101 BK-0109 BK-0108 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0101 BK-0102 BK-0103 | C-0101 BK-0103 BK-0108 |
+| 12-08 | Did my badminton slot on Sunday the 6th go through in the en | BK-0110 REQ-BADMINTON-06DEC | BK-0111 BK-0110 REQ-BADMINTON-06DEC | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0104 BK-0110 BK-0111 | C-0105 BK-0104 BK-0110 |
+| 12-08 | When is my next badminton game? | BK-0111 | BK-0111 BK-0109 BK-0108 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0102 BK-0103 BK-0104 | BK-0104 BK-0110 BK-0111 |
+| 12-08 | Is the lift door complaint still open? | C-0104 | C-0104 REQ-HOUSEKEEPING-STAIRS C-0105 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0104 C-0101 C-0102 | C-0104 C-0102 C-0101 |
+| 12-08 | What did I complain about in the basement parking? | C-0105 | C-0105 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0105 BK-0101 BK-0102 | C-0105 BK-0101 BK-0102 |
+| 12-08 | Who moved the car that was in my parking slot? | C-0105 | C-0105 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0105 BK-0101 BK-0102 | C-0105 BK-0101 BK-0102 |
+| 12-08 | Did the staircase cleaning complaint ever get raised? | REQ-HOUSEKEEPING-STAIRS | REQ-HOUSEKEEPING-STAIRS C-0104 C-0105 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | REQ-HOUSEKEEPING-STAIRS C-0101 C-0102 | REQ-HOUSEKEEPING-STAIRS C-0102 C-0101 |
+| 12-08 | When did my sister stay in the guest room? | BK-0103 | BK-0103 BK-0102 BK-0109 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0102 BK-0103 BK-0108 | BK-0103 BK-0102 BK-0108 |
+| 12-08 | Which guest room booking did I cancel in November? | BK-0102 | BK-0109 BK-0108 BK-0103 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0102 BK-0103 BK-0108 | BK-0103 BK-0108 BK-0109 |
+| 12-08 | What did I book for Diwali? | BK-0101 | BK-0101 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0101 BK-0102 BK-0103 | BK-0101 BK-0102 BK-0103 |
+| 12-08 | How many people were coming to the Diwali get-together? | BK-0101 | BK-0101 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0101 BK-0102 BK-0103 | BK-0101 BK-0102 BK-0103 |
+| 12-08 | Do I have the clubhouse this Saturday? | BK-0105 | BK-0105 BK-0107 BK-0106 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0105 BK-0101 BK-0106 | BK-0107 BK-0101 BK-0105 |
+| 12-08 | Which clubhouse bookings do I have coming up? | BK-0105 BK-0107 | BK-0107 BK-0105 BK-0106 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0101 BK-0105 BK-0106 | BK-0107 BK-0101 BK-0105 |
+| 12-08 | Remind me which day the book club moved to. | BK-0107 | BK-0107 BK-0109 BK-0108 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0102 BK-0103 BK-0106 | BK-0107 C-0105 BK-0106 |
+| 12-08 | Did the plumber fix that leaky tap last month? | C-0101 | C-0101 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0101 BK-0101 BK-0102 | C-0101 BK-0101 BK-0102 |
+| 12-08 | Any news on my lift complaint? | C-0104 | C-0104 REQ-HOUSEKEEPING-STAIRS C-0105 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0104 C-0101 C-0102 | C-0104 C-0102 C-0101 |
+| 12-08 | Is the guest room on the 25th still booked for my parents? | BK-0109 | BK-0109 BK-0108 BK-0103 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0109 BK-0102 BK-0103 | BK-0103 BK-0108 BK-0109 |
+| 12-08 | Have I got an early morning badminton game booked? | BK-0111 | BK-0111 BK-0107 BK-0106 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0104 BK-0106 BK-0107 | BK-0107 BK-0106 BK-0104 |
+| 12-08 | How was the parking issue resolved? | C-0105 | C-0105 C-0103 C-0101 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0105 C-0101 C-0103 | C-0105 C-0101 C-0103 |
+| 12-08 | Did they give the upstairs flat a warning about the music? | C-0103 | C-0103 REQ-HOUSEKEEPING-STAIRS BK-0111 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0103 REQ-HOUSEKEEPING-STAIRS BK-0101 | C-0103 REQ-HOUSEKEEPING-STAIRS BK-0101 |
+| 12-08 | Was the booking system down when I tried to book badminton? | REQ-BADMINTON-06DEC | REQ-BADMINTON-06DEC BK-0111 REQ-HOUSEKEEPING-STAIRS | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | REQ-BADMINTON-06DEC BK-0104 BK-0110 | REQ-BADMINTON-06DEC BK-0104 BK-0110 |
+| 12-08 | What couldn't you do for me because of the outage? | REQ-BADMINTON-06DEC REQ-HOUSEKEEPING-STAIRS | BK-0111 BK-0107 BK-0109 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0101 BK-0102 BK-0103 | BK-0101 BK-0102 BK-0103 |
+| 12-08 | Did anyone come to look at the balcony electrics? | C-0102 | C-0102 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0102 BK-0101 BK-0102 | C-0102 BK-0101 BK-0102 |
+| 12-08 | When did I book the clubhouse for the birthday? | BK-0105 | BK-0105 BK-0107 BK-0106 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0105 BK-0101 BK-0106 | BK-0105 BK-0107 BK-0101 |
+| 12-08 | What's the status of C-0104? | C-0104 | C-0104 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0104 BK-0101 BK-0102 | C-0104 BK-0101 BK-0102 |
+| 12-08 | Tell me about booking BK-0103. | BK-0103 | BK-0103 BK-0111 BK-0107 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0103 BK-0101 BK-0102 | BK-0103 BK-0101 BK-0102 |
+| 12-22 | Is the book club booking still on for Sunday? | BK-0107 | BK-0107 BK-0106 BK-0109 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0107 BK-0106 BK-0101 | BK-0107 BK-0106 BK-0101 |
+| 12-22 | Are my parents' guest room nights confirmed? | BK-0108 BK-0109 | BK-0109 BK-0108 BK-0103 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0108 BK-0109 BK-0102 | BK-0108 BK-0109 BK-0103 |
+| 12-22 | How many guests came to my son's party? | BK-0105 | BK-0105 BK-0109 BK-0108 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0105 BK-0101 BK-0102 | BK-0105 BK-0101 BK-0103 |
+| 12-22 | Which of my complaints are still open? | C-0102 C-0104 | REQ-HOUSEKEEPING-STAIRS C-0104 C-0105 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0101 C-0102 C-0103 | C-0102 C-0101 C-0104 |
+| 12-22 | What was the lift complaint about? | C-0104 | C-0104 REQ-HOUSEKEEPING-STAIRS C-0105 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0104 C-0101 C-0102 | C-0104 C-0102 C-0101 |
+| 12-22 | Did the staircase complaint get registered after all? | REQ-HOUSEKEEPING-STAIRS | REQ-HOUSEKEEPING-STAIRS C-0103 C-0104 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | C-0103 REQ-HOUSEKEEPING-STAIRS C-0101 | REQ-HOUSEKEEPING-STAIRS C-0103 C-0102 |
+| 12-22 | Which badminton games did I book in December? | BK-0110 BK-0111 | BK-0111 BK-0110 REQ-BADMINTON-06DEC | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0104 BK-0110 BK-0111 | BK-0104 BK-0110 BK-0111 |
+| 12-22 | Is the guest room ready for Christmas Eve? | BK-0108 | BK-0109 BK-0108 BK-0103 | REQ-HOUSEKEEPING-STAIRS BK-0111 BK-0106 | BK-0108 BK-0109 BK-0102 | BK-0108 BK-0109 BK-0103 |
 
 ## 4(d) Privacy
 

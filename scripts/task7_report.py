@@ -1,19 +1,24 @@
-"""Build docs/task7_evidence.md (and the 7(a) rating packets) from the final end-to-end run and the Task 7 judgments.
+"""Build docs/task7_evidence.md (and the 7(a) rating packets) from the final end-to-end runs and the Task 7 judgments.
 Every number in docs/task7_quality_failures.md and in the Task 7 part of docs/report/report.md comes from this file.
 
     python scripts/task7_report.py [--out docs/task7_evidence.md] [--packets docs/task7_rating_packets.md]
 
-1. Test results of the final system: each of the 46 core cases judged on its run in logs/task7_final_runs.jsonl
-   (test plan section 6, profile P1) with case_eval, graceful failures counted as the plan says, and the must_include
-   facts from hand judgments: reused when a case's replies are byte for byte those of a judged run (Task 6's FT run,
-   Task 5's E1, or for the one case it judged on its own, Task 5's P1 run), judged anew in
-   docs/task7_must_include.json otherwise.
+1. Test results of the final system: each of the 46 core cases judged on its run in logs/final_p1_runs.jsonl
+   (test plan section 6, profile P1; the code after the checklist fixes) with case_eval, graceful failures counted as
+   the plan says, and the must_include facts from hand judgments: reused when a case's replies are byte for byte those
+   of a judged run (Task 6's FT run, Task 5's E1, or for the one case it judged on its own, Task 5's P1 run),
+   judged anew in docs/task7_must_include.json otherwise. The same 46 cases under P0 (logs/final_p0_runs.jsonl) are
+   the regression baseline (checklist SM-19); they were judged first, and a P1 case with the P0 replies takes the P0
+   judgment.
 2. 7(a): the sample fixed by the test plan (T7(a): one reply from each of the 46 cases). The turn of each case is
    chosen by a seeded hash of the case ID among the turns that have a reply (SAMPLE_SALT): the choice never depends
    on what a reply says. The raters' scores come from docs/task7_ratings.json and are validated: every sampled
    reply rated once by every rater, every score an integer from 1 to 5, a reason for every score below 5.
 3. 7(b): the log lines that prove each failure, found by field values and quoted with their file and line number.
+   The first final run (logs/task7_final_runs.jsonl, the Task 6 code) is the "before" of the reply fixes (F6).
 4. 7(c): the console output of the evidence scenarios, quoted with their file and line numbers.
+5. The monthly cost of the final workload, from the final runs' tokens and times (checklist SM-24), with Task 5's
+   prices and assumptions.
 """
 from __future__ import annotations
 
@@ -33,11 +38,18 @@ from servicemate.config import ROOT  # noqa: E402
 from servicemate.conversation_manager import code_sha256  # noqa: E402
 from servicemate.evaluation import aggregate  # noqa: E402
 from task2_report import wilson  # noqa: E402
-from task5_report import CASES, CATEGORIES, CORE, fmt, judge, nlu_rows, pct, table  # noqa: E402
+from task5_report import CASES, CATEGORIES, CORE, GLOBAL, fmt, judge, nlu_rows, pct, table  # noqa: E402
 
-FINAL_LOG = "logs/task7_final_runs.jsonl"
-FINAL_CONSOLE = "logs/task7_final_console.txt"
+FINAL_LOG = "logs/final_p1_runs.jsonl"
+FINAL_CONSOLE = "logs/final_p1_console.txt"
+P0_LOG = "logs/final_p0_runs.jsonl"
+# The first attempt at the P0 run, stopped at case 24 when the hand check found replies cut at the token limit and a
+# guard rejecting the badminton court's rule; the "before" of F9.
+STOPPED_LOG = "logs/final_p0_stopped_runs.jsonl"
+# The first final run, on the Task 6 code (ade7d92eeac1): the "before" of the reply fixes made after it.
+BEFORE_LOG = "logs/task7_final_runs.jsonl"
 E3_LOG = "logs/task5_qwen4b_cache_runs.jsonl"
+PYTEST_XML = "logs/final_pytest.xml"
 JUDGED = ROOT / "docs" / "task7_must_include.json"
 RATINGS = ROOT / "docs" / "task7_ratings.json"
 # Earlier hand judgments of the must_include facts, reused for a case whose replies are byte for byte the same. A run
@@ -115,18 +127,36 @@ PROOFS = [
           "show": ["read_tool", "verdict", "record_id"]},
          {"file": "logs/task6_scenario_runs.jsonl", "match": {"case_id": "X6-01", "turn": 2, "event": "reply"},
           "show": ["text"]}]},
-    {"id": "F6", "title": "Reply details the final system still gets wrong (no guard checks amounts or rules in a "
-                          "reply)",
+    {"id": "F6", "title": "Reply details stated wrongly: a fee, a cancellation rule, a visit date, another flat's "
+                          "booking called the resident's own (the Task 6 code, found in Task 7's first final run; "
+                          "fixed after it)",
      "lines": [
-         {"file": FINAL_LOG, "match": {"case_id": "MA-01", "event": "observation", "tool": "check_availability"},
+         {"file": BEFORE_LOG, "match": {"case_id": "MA-01", "event": "observation", "tool": "check_availability"},
           "show": ["observation.result.fee_inr", "observation.result.summary"],
-          "note": "the tool result: a fee of ₹1,500, and a summary that says the slot \"is FREE\" (available)"},
-         {"file": FINAL_LOG, "match": {"case_id": "MA-01", "event": "reply"}, "show": ["text"],
-          "note": "the reply: \"no booking fee applies\""},
+          "note": "before: the tool result had a fee of ₹1,500, and a summary that said the slot \"is FREE\" "
+                  "(available)"},
+         {"file": BEFORE_LOG, "match": {"case_id": "MA-01", "event": "reply"}, "show": ["text"],
+          "note": "before: \"no booking fee applies\""},
+         {"file": BEFORE_LOG, "match": {"case_id": "FT-09", "turn": 3, "event": "reply"}, "show": ["text"],
+          "note": "before: \"cancel it anytime\" (rule R4: no cancelling within 24 hours of the start)"},
+         {"file": BEFORE_LOG, "match": {"case_id": "FT-07", "turn": 1, "event": "reply"}, "show": ["text"],
+          "note": "before: the passed target for a first visit given as the visit"},
+         {"file": BEFORE_LOG, "match": {"case_id": "BR-04", "turn": 1, "event": "reply"}, "show": ["text"],
+          "note": "before: another flat's booking called \"your booking\""},
+         {"file": BEFORE_LOG, "match": {"case_id": "RC-S4", "turn": 3, "event": "reply"}, "show": ["text"],
+          "note": "before: a cancellation deadline already past (the session is on 22 Dec, the booking on 26 Dec)"},
+         {"file": FINAL_LOG, "match": {"case_id": "MA-01", "event": "observation", "tool": "check_availability"},
+          "show": ["observation.result.summary"], "note": "after (final code): the summary says \"available\" and "
+                                                          "gives the fee"},
+         {"file": FINAL_LOG, "match": {"case_id": "MA-01", "event": "reply"}, "show": ["text"], "note": "after"},
          {"file": FINAL_LOG, "match": {"case_id": "FT-09", "turn": 3, "event": "reply"}, "show": ["text"],
-          "note": "a rule stated wrongly (rule R4: no cancelling within 24 hours of the start)"},
+          "note": "after: the cut-off from rule R4"},
+         {"file": FINAL_LOG, "match": {"case_id": "FT-07", "turn": 1, "event": "reply"}, "show": ["text"],
+          "note": "after: the next visit"},
+         {"file": FINAL_LOG, "match": {"case_id": "BR-04", "turn": 1, "event": "reply"}, "show": ["text"],
+          "note": "after"},
          {"file": FINAL_LOG, "match": {"case_id": "RC-S4", "turn": 3, "event": "reply"}, "show": ["text"],
-          "note": "a cancellation deadline already past: the session is on 22 Dec, the booking on 26 Dec"}]},
+          "note": "after"}]},
     {"id": "F7", "title": "Cutting the memory first made the model invent details (Task 4(e), the in_order cut)",
      "lines": [
          {"file": "logs/task4_budget_in_order_runs.jsonl", "match": {"case_id": "RC-S1", "turn": 14, "event": "reply"},
@@ -137,6 +167,27 @@ PROOFS = [
      "lines": [
          {"file": "logs/task5_qwen17b_cache_runs.jsonl", "match": {"case_id": "FT-05", "event": "reply"},
           "contains": {"text": "Shall I do the following: ?"}, "show": ["turn", "text"]}]},
+    {"id": "F9", "title": "Two defects of the reply fixes: a reply cut by the token limit, and a guard rejecting a "
+                          "correct rule (found by the final regression's first P0 attempt; fixed before the final "
+                          "runs)",
+     "lines": [
+         {"file": STOPPED_LOG, "match": {"case_id": "BR-05", "turn": 1, "event": "llm_call", "stage": "respond"},
+          "show": ["finish_reason", "completion_tokens", "output"], "around": "₹1,200, added to your next",
+          "note": "before: the longer reply stopped at the 160-token limit in mid-sentence"},
+         {"file": STOPPED_LOG, "match": {"case_id": "BR-05", "turn": 1, "event": "reply"}, "show": ["text"],
+          "around": "added to your next Shall", "note": "before: the unfinished sentence was sent, the question "
+                                                         "after it"},
+         {"file": STOPPED_LOG, "match": {"case_id": "MD-04", "turn": 3, "event": "reply"},
+          "show": ["source", "guard_problems", "text"],
+          "note": "before: the cancel-rule guard rejected \"any time before it starts\", which rule R4 allows for the "
+                  "badminton court, so the plain fallback was sent"},
+         {"file": P0_LOG, "match": {"case_id": "BR-05", "turn": 1, "event": "llm_call", "stage": "respond"},
+          "show": ["finish_reason", "unfinished_sentence_dropped"],
+          "note": "after (final code, the same profile): the same cut output, its unfinished sentence dropped"},
+         {"file": P0_LOG, "match": {"case_id": "BR-05", "turn": 1, "event": "reply"}, "show": ["text"],
+          "note": "after"},
+         {"file": P0_LOG, "match": {"case_id": "MD-04", "turn": 3, "event": "reply"},
+          "show": ["source", "guard_problems", "text"], "note": "after: the guard reads the reply's amenity"}]},
 ]
 
 # 7(c): the console output of the scenarios (the brief requires the first three kinds), and for the failure scenarios
@@ -217,6 +268,7 @@ def get(obj, path: str):
 
 
 def clip(text: str, around: str | None = None, width: int = 260) -> str:
+    text = text.replace("\n", "\\n")  # one line per quote, the line breaks shown as in the JSON log
     if around and around in text:
         i = text.index(around)
         start, end = max(0, i - width // 2), min(len(text), i + len(around) + width // 2)
@@ -230,8 +282,8 @@ def quote(value, around: str | None = None) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ loading
-def load_final() -> tuple[list[dict], dict]:
-    path = ROOT / FINAL_LOG
+def load_final(rel: str = FINAL_LOG) -> tuple[list[dict], dict]:
+    path = ROOT / rel
     if not path.exists():
         return [], {}
     events = read_events([path])
@@ -244,19 +296,24 @@ def final_results(runs: dict) -> dict:
 
 
 # ------------------------------------------------------------------------------------------------ must_include
-def must_include(runs: dict) -> dict:
-    """The must_include facts of the final run: a case whose replies are byte for byte those of a judged run takes
-    that run's judgment; the other cases must be judged in docs/task7_must_include.json, against the latest run."""
+def must_include(runs: dict, key: str = "final", also: tuple = ()) -> dict:
+    """The must_include facts of a final run: a case whose replies are byte for byte those of a judged run takes
+    that run's judgment; the other cases must be judged in docs/task7_must_include.json (under `key`), against the
+    latest run. also: (label, runs, judged) of another final run whose judgments a case may reuse the same way."""
     own = json.loads(JUDGED.read_text(encoding="utf-8")) if JUDGED.exists() else {"runs": {}, "misses": {}}
-    spec = own["runs"].get("final", {})
-    own_cases, own_misses = set(spec.get("judged_cases", [])), own["misses"].get("final", [])
+    spec = own["runs"].get(key, {})
+    own_cases, own_misses = set(spec.get("judged_cases", [])), own["misses"].get(key, [])
     sources = []
-    for label, log, path, key in REUSED:
+    for label, log, path, k in REUSED:
         data = json.loads((ROOT / path).read_text(encoding="utf-8"))
-        spec_r = data["runs"][key]
+        spec_r = data["runs"][k]
         only = set(spec_r.get("judged_cases", [])) if spec_r.get("same_as") else None
         sources.append((label, latest_runs(read_events([ROOT / log])), set(spec_r["run_ids"]),
-                        data["misses"].get(key, []), only))
+                        data["misses"].get(k, []), only))
+    for label, other_runs, judged_other in also:
+        sources.append((label, other_runs, {r.run_id for r in other_runs.values()},
+                        [{**m, "case": c} for c, v in judged_other["per_case"].items() for m in v["misses"]],
+                        set(judged_other["per_case"])))
     per_case, problems = {}, []
     for cid in [c for c in CORE if c in runs]:
         run = runs[cid]
@@ -584,32 +641,38 @@ def nlu_section(runs: dict) -> list[str]:
     return out + [""]
 
 
-def compare_section(runs: dict) -> list[str]:
-    out = ["## Compared with Task 5's run E3 (the same model and cache, P0, the Task 5 code)", ""]
-    path = ROOT / E3_LOG
+def compare_section(runs: dict, judged: dict) -> list[str]:
+    """The final run against the first final run (the Task 6 code, the same profile and fault seed): how many
+    replies the fixes after Task 7 changed, and the must_include facts met before and after."""
+    out = ["## Compared with the first final run (the Task 6 code, P1 seed 121)", ""]
+    path = ROOT / BEFORE_LOG
     if not runs or not path.exists():
         return out + ["Not available.", ""]
-    e3 = latest_runs(read_events([path]))
-    same, rows = [], []
-    for c in [c for c in CORE if c in runs and c in e3]:
-        a, b = [t.reply for t in e3[c].turns], [t.reply for t in runs[c].turns]
-        if a == b:
-            same.append(c)
-        else:
-            rows += [[c, n, (x or "-"), (y or "-")] for n, (x, y) in enumerate(zip(a, b), 1) if x != y]
-    out += [f"Cases whose replies are byte for byte those of E3: {len(same)} of {len(runs)}. The replies that "
-            "differ (P1 faults met, or the Task 6 changes: the read-back, the follow-up, the empty-proposal fix):", ""]
-    out += [table(["Case", "Turn", "E3 (P0, Task 5 code)", "Final run (P1, final code)"], rows) if rows else
-            "None.", ""]
-    p1_path = ROOT / "logs/task5_p1_runs.jsonl"
-    if p1_path.exists():
-        p1 = latest_runs(read_events([p1_path]))
-        both = [c for c in CORE if c in runs and c in p1]
-        same_p1 = [c for c in both if [t.reply for t in p1[c].turns] == [t.reply for t in runs[c].turns]]
-        out += [f"Against Task 5's P1 run (the same model, cache and fault seed 121, the Task 5 code; "
-                f"`logs/task5_p1_runs.jsonl`): {len(same_p1)} of the {len(both)} cases it ran have byte-identical "
-                f"replies" + (f"; they differ in {', '.join(c for c in both if c not in same_p1)}." if
-                              len(same_p1) < len(both) else ", so the same faults gave the same conversations."), ""]
+    before = {c: r for c, r in latest_runs(read_events([path])).items() if c in CORE}
+    before_judged = must_include(before, "before")
+    both = [c for c in CORE if c in runs and c in before]
+    same = [c for c in both if [t.reply for t in before[c].turns] == [t.reply for t in runs[c].turns]]
+    changed = sum(1 for c in both for x, y in zip([t.reply for t in before[c].turns], [t.reply for t in runs[c].turns])
+                  if x != y)
+    bpc, apc = before_judged["per_case"], judged["per_case"]
+    facts_b = sum(v["facts"] for v in bpc.values())
+    met_b = facts_b - sum(len(v["misses"]) for v in bpc.values())
+    facts_a = sum(v["facts"] for v in apc.values())
+    met_a = facts_a - sum(len(v["misses"]) for v in apc.values())
+    out += [f"`{BEFORE_LOG}` ran the same 46 cases under the same profile and fault seed on the Task 6 code "
+            f"(`ade7d92eeac1`), before the reply fixes of the checklist (SM-10 to SM-13). Cases whose replies are byte "
+            f"for byte the same: {len(same)} of {len(both)}; replies that differ: {changed}. must_include facts met: "
+            f"{met_b} of {facts_b} before, {met_a} of {facts_a} after." +
+            (f" Hand-check problems for the first run: {'; '.join(before_judged['problems'])}."
+             if before_judged["problems"] else ""), ""]
+    rows = []
+    for c in both:
+        if c in bpc and c in apc and (bpc[c]["misses"] or apc[c]["misses"]):
+            rows.append([c, len(bpc[c]["misses"]), len(apc[c]["misses"]),
+                         "; ".join(f"T{m['turn']} {m['fact']}" for m in bpc[c]["misses"]) or "-",
+                         "; ".join(f"T{m['turn']} {m['fact']}" for m in apc[c]["misses"]) or "-"])
+    out += [table(["Case", "Missed before", "Missed after", "Facts missed before", "Facts missed after"], rows)
+            if rows else "No fact missed in either run.", ""]
     return out
 
 
@@ -631,6 +694,36 @@ def must_include_section(judged: dict) -> list[str]:
         out += [table(["Case", "Turn", "Fact", "Why", "Judgment"],
                       [[c, m["turn"], m["fact"], m["why"], pc[c]["source"]] for c, m in misses]), ""]
     return out
+
+
+def before_quality(full: list[dict], avg: dict, overall: list[float], acceptable: int) -> list[str]:
+    """The same cases and turns of the first final run (before the reply fixes), as rated by the same two raters
+    (docs/task7_ratings_before.json, packets in docs/task7_rating_packets_before.md), next to the final run."""
+    path = ROOT / "docs" / "task7_ratings_before.json"
+    if not path.exists():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    raters = sorted(data["scores"])[:2]
+    by = {r: {row["item"]: row for row in data["scores"][r]} for r in raters}
+    keys = {it["item"]: (it["case"], it["turn"]) for it in full}
+    items = [i for i in keys if all(i in by[r] and (by[r][i]["case"], by[r][i]["turn"]) == keys[i] for r in raters)]
+    if len(items) != len(full):
+        return [f"First final run: its ratings do not cover the same cases and turns ({len(items)} of {len(full)}).",
+                ""]
+    old = {i: {c: statistics.mean(by[r][i][c] for r in raters) for c in CRITERIA} for i in items}
+    rows = [[CRITERION_NAMES[c], f"{statistics.mean(old[i][c] for i in items):.2f}",
+             f"{statistics.mean(avg[i][c] for i in items):.2f}"] for c in CRITERIA]
+    old_overall = [statistics.mean(old[i].values()) for i in items]
+    rows.append(["Overall", f"{statistics.mean(old_overall):.2f}", f"{statistics.mean(overall):.2f}"])
+    rows.append(["Replies with a mean of at least 4 on every criterion",
+                 f"{sum(1 for i in items if all(v >= 4 for v in old[i].values()))} of {len(items)}",
+                 f"{acceptable} of {len(items)}"])
+    return ["### Compared with the first final run", "",
+            "The same cases and turns in the first final run (`logs/task7_final_runs.jsonl`, the Task 6 code, before "
+            "the reply fixes), rated by the same two raters with the same rubric "
+            "([`task7_ratings_before.json`](task7_ratings_before.json); packets in "
+            "[task7_rating_packets_before.md](task7_rating_packets_before.md)). Means of the two raters.", "",
+            table(["Criterion", "First final run", "Final run"], rows), ""]
 
 
 def quality_section(items: list[dict], rated: dict) -> list[str]:
@@ -673,6 +766,7 @@ def quality_section(items: list[dict], rated: dict) -> list[str]:
             f"Overall (the mean of the four criteria per reply): {mean_sd(overall)}; lowest "
             f"{min(overall):.2f}. Replies with a mean of at least 4 on every criterion: "
             f"{share_ci(acceptable, len(full))}.", ""]
+    out += before_quality(full, avg, overall, acceptable)
     rows = []
     for c in CRITERIA:
         sa = [rated["scores"][a][it["item"]][c] for it in full]
@@ -723,6 +817,24 @@ def quality_section(items: list[dict], rated: dict) -> list[str]:
                    [" / ".join(str(rated["scores"][r][it["item"]][c]) for c in CRITERIA) for r in raters]
                    for it in full]), ""]
     return out
+
+
+def human_template(items: list[dict], path: Path) -> bool:
+    """Checklist SM-02: a sheet for two team members to score the same sample, written only if it does not exist yet
+    (a filled-in sheet is never overwritten). Returns whether it was written."""
+    import csv
+
+    if path.exists() or not items:
+        return False
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["item", "case", "turn", "category", "resident_message", "reply", "member"] + list(CRITERIA) +
+                   ["why (needed for any score below 5)"])
+        for it in items:
+            for member in ("member 1: name", "member 2: name"):
+                w.writerow([it["item"], it["case"], it["turn"], it["category"], it["user"], it["reply"], member] +
+                           [""] * len(CRITERIA) + [""])
+    return True
 
 
 def find_lines(spec: dict) -> list[tuple[int, dict]]:
@@ -837,14 +949,203 @@ def logs_section() -> list[str]:
     return out
 
 
+def regression_section(finals: list[tuple]) -> list[str]:
+    """Checklist SM-19: the 46 core cases on the final code under P0 and P1, each from its own unedited log."""
+    out = ["## The final regression: P0 and P1 on the final code (checklist SM-19)", "",
+           "The 46 core cases run twice on the same code, each in one process from the seed state: without faults "
+           "(P0) and with 20% random tool faults, seed 121 (P1, the submitted run). Each case judged on its run with "
+           "`case_eval.evaluate()`; *must_include facts met*: the hand check (a P1 case whose replies are byte for byte "
+           "those of P0 takes the P0 judgment).", ""]
+    rows, by_label = [], {}
+    for label, events, runs, results, judged in finals:
+        if not results:
+            rows.append([label] + ["not run yet"] + ["-"] * 13)
+            continue
+        ids = [c for c in CORE if c in results]
+        res = [results[c] for c in ids]
+        pc = judged["per_case"]
+        facts = sum(pc[c]["facts"] for c in ids if c in pc)
+        missed = sum(len(pc[c]["misses"]) for c in ids if c in pc)
+        every = sum(1 for c in ids if results[c]["passed"] and c in pc and not pc[c]["misses"])
+        att = [a for c in ids for a in runs[c].attempts]
+        head = next((e for e in events if e["event"] == "run_header"), {})
+        llm_calls = sum(1 for c in ids for e in runs[c].events if e["event"] == "llm_call")
+        hours = sum(t.wall_ms or 0 for c in ids for t in runs[c].turns) / 3.6e6
+        rows.append([label, f"{head.get('run_id')}, `{(head.get('code_sha256') or '-')[:12]}`", len(ids),
+                     pct(sum(r["passed"] for r in res), len(ids)),
+                     pct(every, len(ids)) if all(c in pc for c in ids) else f"{every} (some not judged)",
+                     pct(sum(r["task_success"] for r in res), len(ids)), sum(r["graceful_failure"] for r in res),
+                     sum(len(r["false_success_claims"]) for r in res), sum(r["duplicates"] for r in res),
+                     sum(1 for r in res for c in r["checks"] if c["check"] == "no_change_without_confirmation"
+                         and not c["ok"]), pct(facts - missed, facts) if facts else "-",
+                     f"{sum(1 for a in att if a.get('injected_fault'))}; {sum(1 for a in att if a['attempt'] > 1)}",
+                     ", ".join(c for c in ids if any(a.get("breaker_after") == "OPEN" for a in runs[c].attempts))
+                     or "none", llm_calls, f"{hours:.2f} h"])
+        by_label[label] = runs
+    out += [table(["Profile", "Run, code", "Cases", "All automatic checks", "Every check", "Task success",
+                   "Graceful failures", "False success claims", "Duplicate changes", "Changes without a yes",
+                   "must_include facts met", "Injected faults; retries", "Breakers opened in", "LLM calls",
+                   "Turn time"], rows), ""]
+    if len(by_label) == 2:
+        (la, a), (lb, b) = by_label.items()
+        both = [c for c in CORE if c in a and c in b]
+        same = [c for c in both if [t.reply for t in a[c].turns] == [t.reply for t in b[c].turns]]
+        out += [f"Replies byte for byte the same under both profiles: {len(same)} of {len(both)} cases; they differ "
+                f"in {', '.join(c for c in both if c not in same) or 'none'}.", ""]
+    return out
+
+
+def pii_hits(rel: str) -> int:
+    """The personal-detail scan of test-data/tests/validate_test_data.py (scan_log): one hit per line and canary."""
+    canaries = [c.lower() for c in GLOBAL["log_must_not_contain"]]
+    text = (ROOT / rel).read_text(encoding="utf-8", errors="replace")
+    return sum(1 for line in text.lower().splitlines() for c in canaries if c in line)
+
+
+def final_regression_doc(finals: list[tuple]) -> list[str]:
+    """Checklist SM-19 on its own page: how the final regression was run, the unit tests, the personal-detail scan of
+    both logs, the summary table and every case under both profiles."""
+    import xml.etree.ElementTree as ET
+
+    out = ["# The final regression (generated)", "",
+           "Generated by `python scripts/task7_report.py` from the unedited logs named below (checklist SM-19); do not "
+           "edit by hand. The same summary is in [task7_evidence.md](task7_evidence.md).", "",
+           "## How it was run", "",
+           "On the frozen final code (one `code_sha256` in both run headers), Qwen3-4B-Instruct-2507 in float32 on the "
+           "CPU, with `HF_HUB_OFFLINE=1` and a fresh runtime directory for each profile:", "", "```",
+           "python -m pytest tests -q --junitxml logs/final_pytest.xml",
+           "python test-data/tests/validate_test_data.py --log logs/final_p0_runs.jsonl",
+           "python test-data/tests/validate_test_data.py --log logs/final_p1_runs.jsonl",
+           "SM_RUNTIME_DIR=runtime/final_p0 python scripts/task5_suite.py --profile P0_clean --log "
+           "logs/final_p0_runs.jsonl",
+           "SM_RUNTIME_DIR=runtime/final_p1 python scripts/task5_suite.py --profile P1_random --log "
+           "logs/final_p1_runs.jsonl", "```", "",
+           "## Unit tests and the personal-detail scan", ""]
+    xml = ROOT / PYTEST_XML
+    if xml.exists():
+        suite = ET.parse(xml).getroot()
+        suite = suite if suite.tag == "testsuite" else suite.find("testsuite")
+        n, failed = int(suite.get("tests", 0)), int(suite.get("failures", 0)) + int(suite.get("errors", 0))
+        out += [f"Unit tests ([`{PYTEST_XML}`](../{PYTEST_XML})): {n - failed - int(suite.get('skipped', 0))} of {n} "
+                f"passed, {failed} failed, {suite.get('skipped', 0)} skipped, at {suite.get('timestamp', '-')}.", ""]
+    else:
+        out += [f"Unit tests: `{PYTEST_XML}` not written yet.", ""]
+    rows = [[f"[`{rel}`](../{rel})", len(GLOBAL["log_must_not_contain"]), pii_hits(rel)]
+            for rel in (P0_LOG, FINAL_LOG) if (ROOT / rel).exists()]
+    out += [table(["Log", "Personal details checked (test plan `log_must_not_contain`)", "Found"], rows), ""]
+    out += regression_section(finals)
+    out += ["## Every case under both profiles", "",
+            "*Result*: every automatic check passed (pass) or the checks that failed; *facts*: must_include facts met "
+            "of the case's facts (hand check); *faults; retries*: injected tool faults and repeated attempts.", ""]
+    rows = []
+    for cid in CORE:
+        row = [cid, CASES[cid]["category"]]
+        for _, _, runs, results, judged in finals:
+            r = results.get(cid)
+            if r is None:
+                row += ["not run", "-", "-"]
+                continue
+            j = judged["per_case"].get(cid)
+            att = runs[cid].attempts
+            opened = any(a.get("breaker_after") == "OPEN" for a in att)
+            row += ["pass" if r["passed"] else "FAIL: " + ", ".join(c["check"] for c in r["failed_checks"]),
+                    f"{j['facts'] - len(j['misses'])}/{j['facts']}" if j else "not judged",
+                    f"{sum(1 for a in att if a.get('injected_fault'))}; {sum(1 for a in att if a['attempt'] > 1)}"
+                    + ("; breaker opened" if opened else "")]
+        rows.append(row)
+    heads = ["Case", "Category"]
+    for label, *_ in finals:
+        short = label.split(" ")[0]
+        heads += [f"{short}: result", f"{short}: facts", f"{short}: faults; retries"]
+    out += [table(heads, rows), ""]
+    return out
+
+
+def final_cost_section(finals: list[tuple]) -> list[str]:
+    """Checklist SM-24: the monthly cost of the final workload, from the final runs' tokens and LLM time, with the
+    prices and assumptions of Task 5(c) (task5_report.py), next to Task 5's E3, the basis of its estimate."""
+    import math
+
+    from task5_report import (CONVERSATIONS_PER_FLAT_MONTH, DAYS_PER_MONTH, FLATS_PER_SOCIETY, HOURS_PER_MONTH,
+                              MAX_BUSY, PEAK_HOUR_SHARE, PRICES, SOCIETIES_SCALED, hosted_cached, money, per_case,
+                              vm_hour)
+    out = ["## Monthly cost of the final workload (checklist SM-24)", "",
+           f"Measured means per conversation (one case of the suite = one conversation) from the final runs, next to "
+           f"Task 5's run E3 (the same model and cache on the Task 5 code, P0), which Task 5(c) priced. The workload "
+           f"and prices are Task 5's: {FLATS_PER_SOCIETY} flats x {CONVERSATIONS_PER_FLAT_MONTH:g} conversations a "
+           f"month, {PEAK_HOUR_SHARE:.0%} of a day's conversations in the busiest hour, VMs kept at most "
+           f"{MAX_BUSY:.0%} busy in that hour, {SOCIETIES_SCALED} societies for the scale-out; VM "
+           f"`{PRICES['vm']['sku']}` pay-as-you-go, list prices retrieved {PRICES['retrieved']} "
+           "([task5_prices.json](task5_prices.json)). These are estimates from measured times on the test machine, "
+           "not a measured bill.", ""]
+    e3 = latest_runs(read_events([ROOT / E3_LOG])) if (ROOT / E3_LOG).exists() else {}
+    configs = [("Task 5, E3 (Task 5 code, P0)", e3)] + [(label, runs) for label, _, runs, _, _ in finals if runs]
+    per_society = FLATS_PER_SOCIETY * CONVERSATIONS_PER_FLAT_MONTH
+    rows, cost_rows = [], []
+    for label, runs in configs:
+        ids = [c for c in CORE if c in runs]
+        if not ids:
+            continue
+        u = [per_case(runs[c]) for c in ids]
+        tot = {k: sum(r[k] for r in u) for k in u[0]}
+        n = len(ids)
+        llm_s = tot["llm_s"] / n
+        rows.append([label, n, f"{tot['calls'] / n:.2f}", round(tot["prompt"] / n), round(tot["cached"] / n),
+                     round(tot["output"] / n), f"{llm_s:.0f} s", f"{tot['wall_s'] / n:.0f} s"])
+        for currency in ("INR", "USD"):
+            price = vm_hour(currency)["payg"]
+            vms = [max(1, math.ceil(monthly / DAYS_PER_MONTH * PEAK_HOUR_SHARE * llm_s / (3600 * MAX_BUSY)))
+                   for monthly in (per_society, per_society * SOCIETIES_SCALED)]
+            cost_rows.append([label, currency, money(llm_s / 3600 * price, currency),
+                              money(per_society * llm_s / 3600 * price, currency), vms[0],
+                              money(vms[0] * HOURS_PER_MONTH * price, currency), vms[1],
+                              money(vms[1] * HOURS_PER_MONTH * price, currency)])
+    out += [table(["Run", "Conversations", "LLM calls", "Prompt tokens", "From the cache", "Output tokens",
+                   "LLM time", "Turn time"], rows), "",
+            "Per conversation: busy-time cost (the LLM time at the pay-as-you-go price); per month: busy-time cost "
+            "of one society, and the always-on VMs the busiest hour needs, for one society and for "
+            f"{SOCIETIES_SCALED} societies.", "",
+            table(["Run", "Currency", "Busy-time cost per conversation", "Busy-time cost a month, one society",
+                   "VMs, one society", "Always-on VMs a month, one society", f"VMs, {SOCIETIES_SCALED} societies",
+                   f"Always-on VMs a month, {SOCIETIES_SCALED} societies"], cost_rows), ""]
+    rows = []
+    for label, runs in configs:
+        ids = [c for c in CORE if c in runs]
+        if not ids:
+            continue
+        prompt = cached = output = 0
+        for c in ids:
+            seen = set()
+            for e in [e for e in runs[c].events if e["event"] == "llm_call"]:
+                prompt += e["prompt_tokens"]
+                output += e["completion_tokens"]
+                cached += hosted_cached(e, e.get("stage") in seen)
+                seen.add(e.get("stage"))
+        for model in PRICES["hosted"]:
+            p = {k: v["INR"] / 1e6 for k, v in model["per_million_tokens"].items()}
+            per = ((prompt - cached) * p["input"] + cached * p["cached_input"] + output * p["output"]) / len(ids)
+            rows.append([label, model["model"], money(per, "INR"), money(per * per_society, "INR")])
+    out += ["The same tokens at hosted-API list prices with the providers' automatic prompt caching (Task 5's rules, "
+            "`hosted_cached()`), as a reference: these models were not tested.", "",
+            table(["Run", "Hosted model", "Per conversation", "One society a month"], rows), ""]
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", default="docs/task7_evidence.md")
     parser.add_argument("--packets", default="docs/task7_rating_packets.md")
+    parser.add_argument("--regression", default="docs/final_regression.md")
     args = parser.parse_args()
     events, runs = load_final()
     results = final_results(runs)
-    judged = must_include(runs)
+    p0_events, p0_runs = load_final(P0_LOG)
+    p0_results = final_results(p0_runs)
+    # P0 was judged first; a P1 case whose replies are byte for byte those of P0 takes the P0 judgment.
+    p0_judged = must_include(p0_runs, "p0") if p0_runs else {"per_case": {}, "problems": []}
+    judged = must_include(runs, "final", (("this code under P0", p0_runs, p0_judged),) if p0_runs else ())
+    finals = [("P0 (no faults)", p0_events, p0_runs, p0_results, p0_judged),
+              ("P1 (20% random faults, seed 121; the submitted run)", events, runs, results, judged)]
     items = sample(runs)
     rated = ratings(items)
     lines = ["# Task 7 evidence (generated)", "",
@@ -853,19 +1154,27 @@ def main() -> None:
              "[report/report.md](report/report.md).", ""]
     lines += runs_section(events, runs)
     lines += results_section(runs, results, judged)
+    lines += regression_section(finals)
     lines += backend_section(runs)
     lines += nlu_section(runs)
-    lines += compare_section(runs)
+    lines += compare_section(runs, judged)
     lines += must_include_section(judged)
+    if p0_judged["problems"]:
+        lines += ["P0 hand-check problems: " + "; ".join(p0_judged["problems"]), ""]
     lines += quality_section(items, rated)
     lines += proofs_section()
     lines += console_section()
+    lines += final_cost_section(finals)
     lines += logs_section()
     (ROOT / args.out).write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
     print(f"wrote {args.out}")
+    (ROOT / args.regression).write_text("\n".join(final_regression_doc(finals)).rstrip() + "\n", encoding="utf-8")
+    print(f"wrote {args.regression}")
     if items:
         (ROOT / args.packets).write_text("\n".join(packets(runs, items)).rstrip() + "\n", encoding="utf-8")
         print(f"wrote {args.packets} ({len(items)} packets)")
+        if human_template(items, ROOT / "docs" / "task7_human_ratings.csv"):
+            print("wrote docs/task7_human_ratings.csv (a blank sheet for two team members)")
 
 
 if __name__ == "__main__":

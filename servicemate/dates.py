@@ -124,6 +124,28 @@ def find_dates(text: str, today: date) -> list[date]:
     return [c[3] for c in sorted(chosen)]
 
 
+def find_calendar_dates(text: str, today: date) -> list[date]:
+    """Calendar dates written in a reply ('2026-12-02', 'Wed 2 Dec 2026', '2 December', 'Dec 2'). A date without a
+    year is put in the year that brings it nearest to today, so '27 Nov' written on 1 Dec is in the past (find_dates
+    instead reads a resident's '27 Nov' as the next one). Used by the reply guards that check past dates."""
+    found = []
+    for kind, pattern in _PATTERNS[:4]:
+        for m in pattern.finditer(text):
+            resolved = _resolve(kind, m, today)
+            if resolved is None:
+                continue
+            if kind in ("day_month", "month_day") and not m.group(3):
+                options = []
+                for year in (today.year - 1, today.year, today.year + 1):
+                    try:
+                        options.append(date(year, resolved.month, resolved.day))
+                    except ValueError:
+                        continue
+                resolved = min(options, key=lambda d: abs((d - today).days))
+            found.append(resolved)
+    return found
+
+
 _TIME_AMPM = re.compile(r"\b(\d{1,2})(?::([0-5]\d))?\s*(a\.?m\.?|p\.?m\.?)(?![a-z])", re.I)
 _TIME_RANGE = re.compile(r"\b(\d{1,2})\s*(?:-|to|till|until)\s*\d{1,2}\s*(a\.?m\.?|p\.?m\.?)(?![a-z])", re.I)
 _TIME_24 = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")

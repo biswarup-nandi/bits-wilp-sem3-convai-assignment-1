@@ -28,7 +28,10 @@ ServiceMate is a chat assistant for the helpdesk of a housing society. Everythin
 | `scripts/task6_report.py` | Task 6: judges the FT, edge-case, follow-up and E6.2 runs and builds every Task 6 table |
 | `scripts/task7_report.py` | Task 7: judges the final end-to-end run, draws the 7(a) sample and checks its ratings, quotes the 7(b) proof lines and the 7(c) console output |
 | `scripts/build_report.py` | Task 7: refreshes the evidence blocks of the report, looks up every number of its main body in the evidence files and prints it to PDF |
-| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, `task3_scenarios.json` (three extra Task 3 cases), `task4_retrieval_queries.json` (the Task 4(c) retrieval test set) and `task6_scenarios.json` (the Task 6 edge cases and follow-up scenarios) |
+| `scripts/log_provenance.py` | Every log mapped to the commit whose code, prompts and test data it ran, by recomputing the hashes of its run headers from git ([`docs/log_provenance.md`](docs/log_provenance.md)) |
+| `scripts/task2_selective.py` | The step-by-step understand prompt used only for messages that look complex, evaluated offline on the logged Task 2 outputs ([`docs/task2_selective.md`](docs/task2_selective.md)) |
+| `scripts/task5_cache_workload.py` | The prefix cache under a cold start, a warm session and two residents whose turns interleave, with and without the cache ([`docs/task5_cache_workload.md`](docs/task5_cache_workload.md)) |
+| `tests/` | Unit tests (pytest) for the deterministic parts and the turn flow, `task3_scenarios.json` (three extra Task 3 cases), `task4_retrieval_queries.json` (the Task 4(c) retrieval test set) and `task6_scenarios.json` (the Task 6 edge cases and follow-up scenarios); kept apart from the test plan for evaluation only: `task4_retrieval_holdout.json` (42 unseen retrieval queries), `memory_holdout.json` (memory edge cases) and `unseen_nlu_turns.json` (44 unseen labelled turns for the understand step) |
 | `test-data/` | Test plan, seed database, business rules, FAQ, fault profiles, test cases and their validator |
 | `docs/` | Task write-ups, their generated evidence files and figures; `task3_must_include.json`, `task5_must_include.json`, `task6_must_include.json` and `task7_must_include.json` (the hand checks the reports read), `task7_ratings.json` (the 7(a) scores) and `task5_prices.json` (the list prices Task 5's cost estimate uses) |
 | `docs/report/` | The report: `report.md`, printed to `report.pdf` by `scripts/build_report.py` |
@@ -49,6 +52,8 @@ cp .env.example .env    # optional: change the model, backend or fault profile
 The default LLM is `Qwen/Qwen3-4B-Instruct-2507` (Apache-2.0), pinned to revision `cdbee75f`. It runs locally with Hugging Face transformers. The first run downloads about 8 GB into the Hugging Face cache. In the reported Task 1 run (Intel i9-11900K, 8 torch threads, float32, prefix cache on), one LLM call took 10-89 s (median 36 s), so an agent turn took 2-4 minutes. To use a hosted or Ollama model instead, set `SM_LLM_BACKEND=openai`, plus `SM_LLM_BASE_URL`, `SM_LLM_MODEL` and `SM_LLM_API_KEY` in `.env`.
 
 Since Task 5 the prefix cache is on by default (`SM_LLM_PREFIX_CACHE=1`): a call reuses the part of its prompt it shares with the previous call of the same step. It left all 296 LLM outputs of the 46 core cases unchanged and cut their LLM time by 39% (median turn 116.5 s to 74.8 s on the Task 5 machine). Tasks 1 to 4 ran without it; set `SM_LLM_PREFIX_CACHE=0` to repeat them as they ran. On a CPU without bfloat16 instructions, such as the Intel i9-11900K that Task 5 used, set `SM_LLM_DTYPE=float32`: it was 1.7 times as fast there.
+
+`SM_LLM_DEVICE` chooses where the model runs: `auto` (the default: the first CUDA GPU when there is one, else the CPU), `cpu`, `cuda` or `cuda:N`. The run header records the device the weights are actually on; float16 needs a GPU, and bfloat16 on a GPU needs bfloat16 support. Every reported run was on the CPU.
 
 ## Run
 
@@ -198,20 +203,52 @@ The report is [`docs/report/report.md`](docs/report/report.md), printed to `docs
 
 | File | What it holds |
 |---|---|
-| `logs/task7_final_runs.jsonl` | The final end-to-end run, the submitted log: the 46 core cases on the final code under P1 (20% random faults, seed 121), in one process |
-| `logs/task7_final_console.txt` | Its console output, quoted in the evidence appendix |
+| `logs/final_p1_runs.jsonl` | The final end-to-end run, the submitted log: the 46 core cases on the final code (after the checklist fixes below) under P1 (20% random faults, seed 121), in one process |
+| `logs/final_p1_console.txt` | Its console output, quoted in the evidence appendix |
+| `logs/final_p0_runs.jsonl`, `logs/final_p0_console.txt` | The same 46 cases on the same code without faults (P0): the regression baseline |
+| `logs/final_p0_stopped_runs.jsonl`, `logs/final_p0_stopped_console.txt` | The first attempt at the P0 run, stopped after 23 cases when the hand check found replies cut at the token limit and a guard rejecting a correct rule (failure F9); kept as the "before" of that fix |
+| `logs/final_pytest.xml` | The unit-test results on the final code (`pytest --junitxml`), read by `task7_report.py` |
+| `logs/task7_final_runs.jsonl`, `logs/task7_final_console.txt` | The first final run, on the Task 6 code (`ade7d92eeac1`): the "before" of the reply fixes |
 | `docs/task7_must_include.json` | The `must_include` facts judged by hand for the cases whose replies differ from an earlier judged run |
 | `docs/task7_ratings.json` | The 7(a) scores of both raters, for the sample in `docs/task7_rating_packets.md` |
+| `docs/task7_human_ratings.csv` | A blank sheet with the same sample, for two team members to score (written once, never overwritten) |
+| `docs/final_regression.md` | The final regression on its own page (checklist SM-19): commands, unit tests, the personal-detail scan, both profiles per case |
 
 ```bash
-# the final run (about 3.1 h on the i9-11900K); stopped runs resume from the log
-SM_LLM_DTYPE=float32 SM_RUNTIME_DIR=runtime/t7_final python scripts/task5_suite.py --profile P1_random \
-  --log logs/task7_final_runs.jsonl > logs/task7_final_console.txt 2>&1
-python test-data/tests/validate_test_data.py --log logs/task7_final_runs.jsonl   # no personal details in the log
-python scripts/task7_report.py      # docs/task7_evidence.md and docs/task7_rating_packets.md
+# the final runs (about 3 h each on the i9-11900K); stopped runs resume from the log
+python -m pytest tests -q --junitxml logs/final_pytest.xml
+SM_LLM_DTYPE=float32 SM_RUNTIME_DIR=runtime/final_p0 python scripts/task5_suite.py --profile P0_clean \
+  --log logs/final_p0_runs.jsonl > logs/final_p0_console.txt 2>&1
+SM_LLM_DTYPE=float32 SM_RUNTIME_DIR=runtime/final_p1 python scripts/task5_suite.py --profile P1_random \
+  --log logs/final_p1_runs.jsonl > logs/final_p1_console.txt 2>&1
+python test-data/tests/validate_test_data.py --log logs/final_p1_runs.jsonl   # no personal details in the log
+python scripts/task7_report.py      # docs/task7_evidence.md, docs/final_regression.md and the rating packets
+python scripts/log_provenance.py    # docs/log_provenance.md: each log and the commit whose code it ran
 python scripts/build_report.py      # needs Chrome or Edge; prints the page count and the number check
 ```
 
 `build_report.py` copies the appendix sections from the evidence files into `report.md` (between `<!-- include -->` markers), lists every number of the main body that is not in an evidence file, and fails if the main body is longer than 10 pages. Links in the PDF point to the repository at the tag `assignment-1` (`--ref` changes it).
+
+## After Task 7: the improvement checklist
+
+An examiner-style review listed issues SM-01 to SM-24. What was done for each, its status and the evidence are in the report (section 7, and Table G.1 in Appendix G) and in these files:
+
+| Issues | What changed | Evidence |
+|---|---|---|
+| SM-10 to SM-13: reply facts and wrong statements | Tool summaries with IDs, fees, cancel-by times, next visits and how to pay; required facts checked in code; four new reply guards; questions code asks; confirmations name the flat and the total | [`docs/task3_tools_react.md`](docs/task3_tools_react.md#known-limits), the final runs above |
+| SM-19: a full regression on the final code | The 46 core cases under P0 and P1 | `logs/final_p0_runs.jsonl`, `logs/final_p1_runs.jsonl`, [`docs/final_regression.md`](docs/final_regression.md) |
+| SM-14 to SM-16: understanding | Selective step-by-step evaluated offline; 44 unseen labelled turns run with both prompts | [`docs/task2_selective.md`](docs/task2_selective.md), `logs/unseen_nlu_runs.jsonl` |
+| SM-17, SM-18: memory | 42 unseen retrieval queries; memory edge-case scenarios as tests | [`docs/task4_memory.md`](docs/task4_memory.md), [`tests/memory_holdout.json`](tests/memory_holdout.json) |
+| SM-20: reproducibility | Every log mapped to its commit | [`docs/log_provenance.md`](docs/log_provenance.md) |
+| SM-21, SM-23, SM-24: model and cost | Explicit device; cache workloads; cost from the final logs | [`.env.example`](.env.example), [`docs/task5_cache_workload.md`](docs/task5_cache_workload.md), [`docs/task7_evidence.md`](docs/task7_evidence.md) |
+| SM-04, SM-06 to SM-09: submission | Demo plan and contribution-matrix inputs prepared; the rest is for the team (below) | [`docs/demo_plan.md`](docs/demo_plan.md), [`docs/contribution_matrix.md`](docs/contribution_matrix.md) |
+
+## Submission checklist (team)
+
+- [ ] Each member fills their row of the contribution matrix (report section 9) from their own commits or pull requests; no commit is attributed to anyone who did not make it.
+- [ ] Record the demo video ([`docs/demo_plan.md`](docs/demo_plan.md)), give faculty access, put its Microsoft Stream link on the report's first page and the timestamps in the matrix.
+- [ ] Complete the AI-assistance statement for Tasks 1-4 (report section 9) and check the BITS IDs on the first page (two members are listed with the same ID, 2025AA05115).
+- [ ] Optionally capture BITS Prayogshala screenshots ([`docs/demo_plan.md`](docs/demo_plan.md#if-the-demo-is-recorded-on-bits-prayogshala)) into `docs/figures/prayogshala/`.
+- [ ] Commit, tag the final commit `assignment-1`, push the tag, give faculty access to the repository, run `python scripts/build_report.py` once more (its links point to the tag) and upload `<BITS_ID>_V14_MP1.zip` with `report.pdf` and a copy of the repository at the tag.
 
 Residents R001 to R006 and their test roles are listed in the [test plan](test-data/docs/test_plan.md).

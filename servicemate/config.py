@@ -35,6 +35,9 @@ class Settings:
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_dtype: str = "bfloat16"
+    # Where the hf model runs: auto (the first CUDA GPU when there is one, else the CPU), cpu, cuda or cuda:N. The run
+    # header records the device the weights are actually on.
+    llm_device: str = "auto"
     llm_threads: int = 0
     llm_seed: int = 121
     # Task 5(b): reuse the key/value states of the prompt prefix a call shares with the previous call of the same

@@ -94,7 +94,7 @@ class PlanOnceAgent:
                 return AgentResult("answer", [step], [], results, "proposal rejected; the plan is not revised",
                                    blocked)
             for p in accepted:
-                p["summary"] = summarize(p["tool"], p["args"], self.catalog, earlier + results)
+                p["summary"] = summarize(p["tool"], p["args"], self.catalog, earlier + results, flat_id)
             return AgentResult("needs_confirmation", [step], accepted, results, "change needs confirmation")
         final = str(data.get("final") or "answer").strip().lower()
         kind = "refuse" if final == "refuse" else "answer"

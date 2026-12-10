@@ -514,6 +514,18 @@ Consistency: with sampling, 27 of the 33 turns (82%) got the same checked output
 
 Greedy decoding everywhere has one more benefit that matters for this assignment: the same input always gives the same output. The 2(a) determinism check reproduced 16 of 16 logged planner and responder outputs byte for byte, and 39 of 39 understand prompts that were sent twice gave the same output. Every number in the report can therefore be checked by running it again, and a replay isolates the effect of a prompt change from sampling noise. A helpdesk does not need varied wording; it needs the same correct answer every time.
 
+## After Task 7: selective step-by-step and unseen turns (checklist SM-14 to SM-16)
+
+**Selective step-by-step, evaluated offline.** Step-by-step was better only on the harder turns and cost about 10 s on every turn, so a rule could use it only for messages that look complex. [`scripts/task2_selective.py`](../scripts/task2_selective.py) tests that on the logged outputs above, with no new model run. Its rule, `looks_complex()`, was written before any result of it was computed and reads only the message: step-by-step for two or more kinds of request, a conditional change (if, otherwise, instead), or a short change request with no date, time or ID; few-shot otherwise. Per turn it picks one of the two logged outputs ([`task2_selective.md`](task2_selective.md)):
+
+| Approach | All 146 turns | Missing details (15) | More than one request (18) | Other turns (113) | Latency p50 |
+|---|---|---|---|---|---|
+| v2 few-shot (in use) | 118 (0.808) | 10 | 9 | 99 | 42.4 s |
+| v2 few-shot + step-by-step | 120 (0.822) | 13 | 11 | 96 | 52.1 s |
+| Selective | 121 (0.829) | 12 | 10 | 99 | 43.4 s |
+
+The rule sends 30 turns to step-by-step and finds 17 of the 33 harder turns. It gains 3 turns over few-shot and loses none (exact McNemar p = 0.25), for about 1 s more at the median. So it was **not switched on**: the gain is not significant, it was measured on the same turns its author had read, and neither prompt reaches the checklist's targets with this model (at best 11 of 18 turns with several requests, 61%, against 85%, and 13 of 15 with missing details, 87%, against 95%). Reaching them needs a stronger understand step (a larger or fine-tuned model), not another prompt rule. The unseen turns below are the fair test of all three.
+
 ## What Task 2 changed in ServiceMate
 
 | File | Change | Part |

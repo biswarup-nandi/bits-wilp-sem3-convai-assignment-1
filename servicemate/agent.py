@@ -20,6 +20,7 @@ repeated call or the same rejected proposal a second time.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -31,6 +32,7 @@ from .tools import ToolError
 PAID = ("CLUBHOUSE", "GUEST_ROOM")
 CHANGE_TOOLS = ("book_amenity", "cancel_booking", "raise_complaint")
 INTERNAL_CODES = ("PRECONDITION", "NOT_REQUESTED", "INVALID", "INCOMPLETE", "CONDITION")
+ID_PATTERN = re.compile(r"\b(?:BK|C)-\d{4}\b")
 
 
 @dataclass
@@ -58,12 +60,17 @@ def record_observation(log, llm, state, outcome, *, component: str, step: int | 
 
 
 def findings(results: list[dict]) -> list[str]:
-    """Plain-language conclusions from tool results, so the reply does not have to interpret raw JSON."""
+    """Plain-language conclusions from tool results, so the reply does not have to interpret raw JSON. A call the
+    planner got wrong (VALIDATION) is left out once a later call of the same tool succeeded: it says nothing about
+    the resident's request."""
     out = []
-    for r in results:
+    for n, r in enumerate(results):
         if r["status"] == "OK" and r.get("result", {}).get("summary"):
             out.append(r["result"]["summary"])
         elif r["status"] == "ERROR":
+            if r.get("error") == "VALIDATION" and any(later["tool"] == r["tool"] and later["status"] == "OK"
+                                                      for later in results[n + 1:]):
+                continue
             out.append(f"{r['tool']} refused: {r.get('message')}")
         elif r["status"] == "UNAVAILABLE":
             if "will not be called again" in r.get("message", ""):
@@ -76,6 +83,68 @@ def findings(results: list[dict]) -> list[str]:
             elif r.get("saved") == "UNKNOWN":
                 out.append(f"{r['tool']}: it is not known whether the change was saved; the records could not be read.")
     return list(dict.fromkeys(out))
+
+
+def required_facts(results: list[dict], asked: set[str] | None = None) -> list[dict]:
+    """The facts an answer must state, taken by code from tool results that succeeded (SM-13): the IDs of the
+    resident's upcoming bookings and open complaints, amounts, dates and times. Each is {kind, value, label,
+    source}; `source` is the tool's own summary, which the responder adds to a reply that still leaves the fact out
+    after its repair attempt (responder.missing_facts). asked: the intents of the resident's message; a dues check
+    the agent ran only before a booking does not make the next bill a required fact."""
+    out = []
+
+    def need(kind, value, label, source):
+        if not any(f["kind"] == kind and f["value"] == value for f in out):
+            out.append({"kind": kind, "value": value, "label": label, "source": source})
+
+    blocked = any(r.get("status") == "OK" and r["tool"] == "check_dues" and
+                  (r.get("result") or {}).get("paid_bookings_blocked") for r in results)
+    for r in results:
+        data = r.get("result") or {}
+        summary = data.get("summary")
+        if r.get("status") != "OK" or not summary:
+            continue
+        if r["tool"] == "check_dues":
+            if data.get("overdue_inr"):
+                need("amount", data["overdue_inr"], f"₹{data['overdue_inr']:,} overdue in total", summary)
+                need("number", data["max_days_overdue"], f"{data['max_days_overdue']} days overdue", summary)
+                if data.get("paid_bookings_blocked"):
+                    need("number", data["overdue_limit_days"], f"the {data['overdue_limit_days']}-day limit", summary)
+                need("text", "UPI", "how to pay (the society office or UPI)", summary)
+            elif asked is None or "check_dues" in asked:
+                due = [u for u in data.get("unpaid_bills", []) if not u.get("days_overdue")]
+                if due:
+                    need("amount", due[0]["amount_inr"], f"the next bill of ₹{due[0]['amount_inr']:,}", summary)
+                    need("date", due[0]["due_date"], f"its due date, {fmt_day(due[0]['due_date'])}", summary)
+        elif r["tool"] == "check_availability":
+            need("date", data["date"], data["day"], summary)
+            req = data.get("requested")
+            capped = "monthly_used" in data and data["monthly_used"] >= data["monthly_cap"]
+            # The slot that can be booked is named with its time and fee (it is the one offered to the resident).
+            if req and req["status"] == "FREE" and data["booking_window"]["ok"] and not capped and \
+                    not (blocked and data["amenity"] in PAID):
+                need("time", req["time"][:5], f"the {req['time']} slot", summary)
+                if data.get("fee_inr"):
+                    need("amount", data["fee_inr"], f"the fee of ₹{data['fee_inr']:,}", summary)
+            for booking in data.get("bookings_this_month", []):
+                for ref in ID_PATTERN.findall(booking):
+                    need("id", ref, ref, summary)
+            if data["booking_window"].get("opens_on"):
+                need("date", data["booking_window"]["opens_on"],
+                     f"bookings open on {fmt_day(data['booking_window']['opens_on'])}", summary)
+        elif r["tool"] == "list_my_bookings":
+            for b in data.get("bookings", []):
+                if "cancellable" in b:
+                    need("id", b["booking_id"], b["booking_id"], summary)
+        elif r["tool"] in ("list_my_complaints", "get_complaint_status"):
+            for c in data.get("complaints", []) if r["tool"] == "list_my_complaints" else [data]:
+                if c.get("next_visit") or c.get("visit_by") or r["tool"] == "get_complaint_status":
+                    need("id", c["complaint_id"], c["complaint_id"], summary)
+                if c.get("next_visit"):
+                    need("date", c["next_visit"], f"the next visit, {c['next_visit']}", summary)
+                if r["tool"] == "get_complaint_status" and c.get("resolved"):
+                    need("date", c["resolved"], f"resolved on {c['resolved']}", summary)
+    return out
 
 
 def latest(results: list[dict], tool: str, **match) -> dict | None:
@@ -99,7 +168,7 @@ def slot_status(result: dict, slot: str) -> str | None:
     return None
 
 
-def summarize(tool: str, args: dict, catalog: dict, results: list[dict]) -> str:
+def summarize(tool: str, args: dict, catalog: dict, results: list[dict], flat_id: str | None = None) -> str:
     """Canonical description of a change, used in the confirmation question (rule R8: name the exact action)."""
     if tool == "book_amenity":
         a = catalog[args["amenity"]]
@@ -117,8 +186,15 @@ def summarize(tool: str, args: dict, catalog: dict, results: list[dict]) -> str:
             return f"cancel booking {args['booking_id']} ({name}, {booking['day']}, {booking['slot']} {booking['time']})"
         return f"cancel booking {args['booking_id']}"
     if tool == "raise_complaint":
-        where = f" at {args['location']}" if args.get("location") else ""
-        return f"raise a {args['category']} complaint{where}: \"{args['description']}\""
+        category = args["category"]
+        article = "an" if category[:1] in "AEIOU" else "a"
+        where = args.get("location") or ""
+        # The resident confirms which flat the complaint is for and where the problem is.
+        if flat_id and flat_id not in where:
+            place = f" for flat {flat_id}" + (f" (location: {where})" if where else "")
+        else:
+            place = f" at {where}" if where else ""
+        return f"raise {article} {category} complaint{place}: \"{args['description']}\""
     return f"{tool} {json.dumps(args)}"
 
 
@@ -245,6 +321,18 @@ def incomplete(proposals: list[dict], intents: list) -> list[dict]:
         elif books and cancels and min(cancels) < max(books):
             problems.append(problem("propose the new booking first and the cancellation second, so the resident is "
                                     "never left without a booking"))
+    # "Cancel X and book Y instead": Y is wanted only in place of X, so it is never proposed alone (MA-03, where X
+    # is past its cancellation cut-off): alone it would leave the resident with two bookings.
+    for n, i in enumerate(intents):
+        first = _first_choice(intents, n) if i.condition == "instead_of_first" and i.name == "book_amenity" else None
+        if first is None or first.name != "cancel_booking":
+            continue
+        if any(p["tool"] == "book_amenity" and _same_slot(i.slots, p["args"]) for p in proposals) and \
+                not any(p["tool"] == "cancel_booking" for p in proposals):
+            problems.append(problem("the resident wants this booking only instead of the booking they asked to "
+                                    "cancel, and that cancellation is not in the proposal: do not book it alone. If "
+                                    "the old booking cannot be cancelled, finish with final answer, say why, and ask "
+                                    "whether they still want the new booking as an extra one"))
     return problems
 
 
@@ -541,7 +629,7 @@ class ReActAgent:
                         return result("answer", "the same proposal was rejected twice")
                     continue
                 for p in accepted:
-                    p["summary"] = summarize(p["tool"], p["args"], self.catalog, earlier + turn_results)
+                    p["summary"] = summarize(p["tool"], p["args"], self.catalog, earlier + turn_results, flat_id)
                 steps.append(step)
                 return result("needs_confirmation", "change needs confirmation", accepted)
             final = data.get("final")
